@@ -100,7 +100,6 @@ object NavigationTool : ViewerTool() {
 		ViewerSpaceNavigationState(globalTransformManager)
 	}
 
-
 	val allowRotationsProperty = SimpleBooleanProperty(true)
 
 	private val buttonRotationSpeedConfig = ButtonRotationSpeedConfig()
@@ -171,6 +170,7 @@ object NavigationTool : ViewerTool() {
 			)
 		}
 	}
+
 	override val actionSets by LazyForeignMap({ activeViewerAndTransforms }) { viewerAndTransforms ->
 		viewerAndTransforms?.run {
 			val actionSets = mutableListOf<ActionSet?>()
@@ -179,7 +179,6 @@ object NavigationTool : ViewerTool() {
 			actionSets += translateAlongNormalActions(viewerPanelNavigation!!)
 			actionSets += translateInPlaneActions(viewerPanelNavigation!!)
 			actionSets += zoomActions(viewerPanelNavigation!!)
-
 			actionSets += rotationActions(viewerPanelNavigation!!, keyRotationAxis)
 			actionSets += goToPositionAction()
 			actionSets += sliceDimensionActions()
@@ -234,20 +233,43 @@ object NavigationTool : ViewerTool() {
 			}
 		}
 
-		fun keyActions(translationController: TranslationController): ActionSet {
-			data class TranslateNormalStruct(val step: Double, val speed: Double, val keyName: NamedKeyBinding)
+		fun keyActions(): ActionSet {
+			data class TranslateNormalStruct(val step: Double, val speedKeys: List<Pair<Double, NamedKeyBinding>>)
 			return painteraActionSet("key translate along normal", NavigationActionType.Slice) {
 				listOf(
-					TranslateNormalStruct(1.0, DEFAULT, NavigationKeys.BUTTON_TRANSLATE_ALONG_NORMAL_BACKWARD),
-					TranslateNormalStruct(1.0, FAST, NavigationKeys.BUTTON_TRANSLATE_ALONG_NORMAL_BACKWARD_FAST),
-					TranslateNormalStruct(1.0, SLOW, NavigationKeys.BUTTON_TRANSLATE_ALONG_NORMAL_BACKWARD_SLOW),
-					TranslateNormalStruct(-1.0, DEFAULT, NavigationKeys.BUTTON_TRANSLATE_ALONG_NORMAL_FORWARD),
-					TranslateNormalStruct(-1.0, FAST, NavigationKeys.BUTTON_TRANSLATE_ALONG_NORMAL_FORWARD_FAST),
-					TranslateNormalStruct(-1.0, SLOW, NavigationKeys.BUTTON_TRANSLATE_ALONG_NORMAL_FORWARD_SLOW)
-				).map { (step, speed, namedKey) ->
-					KEY_PRESSED(namedKey) {
-						onAction {
-							translationController.translate(0.0, 0.0, step * speed)
+					TranslateNormalStruct(
+						1.0, listOf(
+							DEFAULT to BUTTON_TRANSLATE_ALONG_NORMAL_BACKWARD,
+							FAST to BUTTON_TRANSLATE_ALONG_NORMAL_BACKWARD_FAST,
+							SLOW to BUTTON_TRANSLATE_ALONG_NORMAL_BACKWARD_SLOW
+						)
+					),
+					TranslateNormalStruct(
+						-1.0, listOf(
+							DEFAULT to BUTTON_TRANSLATE_ALONG_NORMAL_FORWARD,
+							FAST to BUTTON_TRANSLATE_ALONG_NORMAL_FORWARD_FAST,
+							SLOW to BUTTON_TRANSLATE_ALONG_NORMAL_FORWARD_SLOW
+						)
+					)
+				).forEach { (step, speedKeys) ->
+					var stepsPerSecond: Double
+					var translationHold: Job? = null
+
+					speedKeys.forEach { (speed, namedKey) ->
+						KEY_PRESSED(namedKey) {
+							onAction {
+								stepsPerSecond = speed * KEY_STEPS_PER_SECOND
+								if (translationHold?.isActive != true) {
+									val translation = RelativeTransformInterpolator { elapsedSeconds ->
+										Transforms.translation(0.0, 0.0, step * stepsPerSecond * elapsedSeconds)
+									}
+									translationHold = navigationAnimator.animate(navigation, translation, cycleCount = INDEFINITE)
+								}
+							}
+						}
+						KEY_RELEASED(namedKey, keysExclusive = false) {
+							consume = false
+							onAction { translationHold?.cancel() }
 						}
 					}
 				}
@@ -257,8 +279,8 @@ object NavigationTool : ViewerTool() {
 
 
 		return listOf(
-			scrollActions(translationController),
-			keyActions(translationController),
+			scrollActions(navigation),
+			keyActions(),
 			midiSliceActions()
 		)
 	}
@@ -266,7 +288,7 @@ object NavigationTool : ViewerTool() {
 	fun midiSliceActions() =
 		activeViewer?.let { target ->
 			DeviceManager.xTouchMini?.let { device ->
-				translationController?.let { translator ->
+				viewerPanelNavigation?.let { navigation ->
 					painteraMidiActionSet("midi translate along normal", device, target, NavigationActionType.Slice) {
 						MidiPotentiometerEvent.POTENTIOMETER_RELATIVE(2) {
 							name = "midi_normal"
@@ -274,7 +296,13 @@ object NavigationTool : ViewerTool() {
 							verifyEventNotNull()
 							onAction {
 								InvokeOnJavaFXApplicationThread {
-									translator.translate(0.0, 0.0, it!!.value.toInt().sign * FAST)
+									val translation = TransformInterpolators.translate(0.0, 0.0, it!!.value.toInt().sign * FAST)
+									navigationAnimator.animate(
+										navigation = navigation,
+										transformInterpolation = translation,
+										durationPerCycle = Duration.ZERO,
+										animationInterpolation = EASE_BOTH,
+									)
 								}
 							}
 						}
@@ -324,7 +352,7 @@ object NavigationTool : ViewerTool() {
 	}
 
 	/** Hold X/Y/Z and scroll to slice through that dimension of the active source, regardless of which viewer is focused. */
-	private fun sliceDimensionActions(translationController: TranslationController): ActionSet =
+	private fun sliceDimensionActions(): ActionSet =
 		painteraActionSet("scroll-slice-dimension", NavigationActionType.Slice) {
 			listOf(KeyCode.X to 0, KeyCode.Y to 1, KeyCode.Z to 2).forEach { (key, slot) ->
 				ScrollEvent.SCROLL {
@@ -363,17 +391,25 @@ object NavigationTool : ViewerTool() {
 			}
 		}
 
-	private fun translateInPlaneActions(translateXYController: TranslationController): List<ActionSet?> {
+	private fun translateInPlaneActions(navigation: ViewerPanelNavigation): List<ActionSet?> {
 
-		fun dragAction(translateXYController: TranslationController) =
+		fun dragAction(navigation: ViewerPanelNavigation) =
 			painteraDragActionSet("drag translate xy", NavigationActionType.Pan) {
 				relative = true
 				verify { it.isSecondaryButtonDown }
-				onDrag {  translateXYController.translate(it.x - startX, it.y - startY) }
+				onDrag {
+					val translation = TransformInterpolators.translate((it.x - startX), (it.y - startY), 0.0)
+					navigationAnimator.animate(
+						navigation = navigation,
+						transformInterpolation = translation,
+						durationPerCycle = Duration.ZERO,
+						animationInterpolation = EASE_BOTH,
+					)
+				}
 			}
 
 		return listOf(
-			dragAction(translateXYController),
+			dragAction(navigation),
 			midiPanActions(),
 		)
 
@@ -381,7 +417,7 @@ object NavigationTool : ViewerTool() {
 
 	fun midiPanActions() = activeViewer?.let { target ->
 		DeviceManager.xTouchMini?.let { device ->
-			translationController?.let { translator ->
+			viewerPanelNavigation?.let { navigation ->
 				painteraMidiActionSet("midi translate xy", device, target, NavigationActionType.Pan) {
 					MidiPotentiometerEvent.POTENTIOMETER_RELATIVE(0) {
 						name = "midi translate x"
@@ -389,7 +425,14 @@ object NavigationTool : ViewerTool() {
 						verifyEventNotNull()
 						onAction {
 							InvokeOnJavaFXApplicationThread {
-								translator.translate(it!!.value.toDouble(), 0.0)
+								val translation = TransformInterpolators.translate(it!!.value.toDouble(), 0.0, 0.0)
+								navigationAnimator.animate(
+									navigation = navigation,
+									transformInterpolation = translation,
+									durationPerCycle = Duration.ZERO,
+									animationInterpolation = EASE_BOTH,
+								)
+								Unit
 							}
 						}
 					}
@@ -399,7 +442,14 @@ object NavigationTool : ViewerTool() {
 						verifyEventNotNull()
 						onAction {
 							InvokeOnJavaFXApplicationThread {
-								translator.translate(0.0, it!!.value.toDouble())
+								val translation = TransformInterpolators.translate(0.0, it!!.value.toDouble(), 0.0)
+								navigationAnimator.animate(
+									navigation = navigation,
+									transformInterpolation = translation,
+									durationPerCycle = Duration.ZERO,
+									animationInterpolation = EASE_BOTH,
+								)
+								Unit
 							}
 						}
 					}
@@ -408,10 +458,22 @@ object NavigationTool : ViewerTool() {
 		}
 	}
 
-	private fun zoomActions(zoomController: Zoom, targetPositionObservable: ObservablePosition): List<ActionSet?> {
+	private fun ViewerPanelNavigation.zoomCenteredAt(scaleFactor: Double, x: Double, y: Double) {
+		if (scaleFactor == 0.0)
+			return
+		val duration = 100.milliseconds.takeIf { (1 - scaleFactor).absoluteValue > .2 } ?: Duration.ZERO
+		navigationAnimator.animate(
+			navigation = this,
+			transformInterpolation = TransformInterpolators.zoom(scaleFactor, x, y),
+			durationPerCycle = duration,
+			animationInterpolation = EASE_BOTH,
+		)
+	}
+
+	private fun zoomActions(navigation: ViewerPanelNavigation): List<ActionSet?> {
 
 
-		fun scrollActions(zoomController: Zoom): ActionSet {
+		fun scrollActions(navigation: ViewerPanelNavigation): ActionSet {
 			return painteraActionSet("zoom", NavigationActionType.Zoom) {
 				listOf(
 					arrayOf(KeyCode.META),
@@ -423,36 +485,47 @@ object NavigationTool : ViewerTool() {
 						keysDown(*keys)
 						onAction {
 							val scale = 1 + ControlUtils.getBiggestScroll(it!!) / 1_000
-							zoomController.zoomCenteredAt(scale, it.x, it.y)
+							navigation.zoomCenteredAt(scale, it.x, it.y)
 						}
 					}
 				}
 			}
 		}
 
-		fun keyActions(zoomController: Zoom, targetPositionObservable: ObservablePosition): ActionSet {
+		fun keyActions(): ActionSet {
+			data class ZoomKeyStruct(val direction: Double, val namedKey: NamedKeyBinding)
 			return painteraActionSet("zoom", NavigationActionType.Zoom) {
 				listOf(
-					1.0 to NavigationKeys.BUTTON_ZOOM_OUT,
-					1.0 to NavigationKeys.BUTTON_ZOOM_OUT2,
-					-1.0 to NavigationKeys.BUTTON_ZOOM_IN,
-					-1.0 to NavigationKeys.BUTTON_ZOOM_IN2
-				).map { (direction, namedKey) ->
+					ZoomKeyStruct(1.0, BUTTON_ZOOM_OUT),
+					ZoomKeyStruct(1.0, BUTTON_ZOOM_OUT2),
+					ZoomKeyStruct(-1.0, BUTTON_ZOOM_IN),
+					ZoomKeyStruct(-1.0, BUTTON_ZOOM_IN2)
+				).forEach { (direction, namedKey) ->
+					var zoomHold: Job? = null
 					KEY_PRESSED(namedKey) {
 						onAction {
-							val delta = speed / 100
-							val scale = 1 - direction * delta
-							zoomController.zoomCenteredAt(scale, targetPositionObservable.x, targetPositionObservable.y)
+							if (zoomHold?.isActive != true) {
+								val zoom = RelativeTransformInterpolator { elapsedSeconds ->
+									val (x, y) = navigation.targetPanelPosition.let { it.x to it.y }
+									val scaleFactorPerSecond = (1 - direction * speed / 100).pow(KEY_STEPS_PER_SECOND)
+									Transforms.zoom(scaleFactorPerSecond.pow(elapsedSeconds), x, y)
+								}
+								zoomHold = navigationAnimator.animate(navigation, zoom, cycleCount = INDEFINITE)
+							}
 						}
+					}
+					KEY_RELEASED(namedKey, keysExclusive = false) {
+						consume = false
+						onAction { zoomHold?.cancel() }
 					}
 				}
 			}
 		}
 
 		return listOf(
-			scrollActions(zoomController),
+			scrollActions(navigation),
 			midiZoomActions(),
-			keyActions(zoomController, targetPositionObservable)
+			keyActions()
 		)
 	}
 
@@ -470,7 +543,7 @@ object NavigationTool : ViewerTool() {
 							val potVal = it!!.value.toDouble()
 							val scale = 1 - delta * potVal
 							val (x, y) = targetPositionObservable!!.let { it.x to it.y }
-							zoomController.zoomCenteredAt(scale, x, y)
+							viewerPanelNavigation!!.zoomCenteredAt(scale, x, y)
 						}
 					}
 				}
@@ -478,23 +551,29 @@ object NavigationTool : ViewerTool() {
 		}
 	}
 
+	private fun removeRotationCenteredAt(navigation: ViewerPanelNavigation) {
+		navigationAnimator.animate(
+			navigation = navigation,
+			transformInterpolation = navigation.removeRotation(),
+			durationPerCycle = 300.milliseconds
+		)
+	}
+
 	private fun rotationActions(
-		targetPositionObservable: ObservablePosition,
-		keyRotationAxis: SimpleObjectProperty<Axis>,
-		resetRotationController: RemoveRotation
+		navigation: ViewerPanelNavigation,
+		keyRotationAxis: SimpleObjectProperty<Axis>
 	): List<ActionSet?> {
 
-		val removeRotationActions = let {
-			val removeRotation = { resetRotationController.removeRotationCenteredAt(targetPositionObservable.x, targetPositionObservable.y) }
-			listOf(
-				painteraActionSet(NavigationKeys.REMOVE_ROTATION, NavigationActionType.Rotate) {
-					KEY_PRESSED(NavigationKeys.REMOVE_ROTATION) {
-						onAction { removeRotation() }
+		val removeRotationActions = listOf(
+			painteraActionSet(REMOVE_ROTATION, NavigationActionType.Rotate) {
+				KEY_PRESSED(REMOVE_ROTATION) {
+					onAction {
+						removeRotationCenteredAt(navigation)
 					}
-				},
-				midiResetRotationAction()
-			)
-		}
+				}
+			},
+			midiResetRotationAction()
+		)
 
 		val setRotationAxis = painteraActionSet("set rotation axis", NavigationActionType.Rotate) {
 			KEY_PRESSED(SET_ROTATION_AXIS_X) { onAction { keyRotationAxis.set(Axis.X) } }
@@ -503,14 +582,22 @@ object NavigationTool : ViewerTool() {
 		}
 
 		val mouseRotation = painteraDragActionSet("mouse-drag-rotate", NavigationActionType.Rotate) {
+			var dragStartGlobalToViewerSpaceTransform = AffineTransform3D()
 			verify { it.isPrimaryButtonDown }
 			dragDetectedAction.verify { allowRotationsProperty() }
 			onDragDetected {
-				rotationController.initialize(targetPositionObservable.x, targetPositionObservable.y)
+				dragStartGlobalToViewerSpaceTransform = navigation.state.globalToViewerSpaceTransform
 			}
 			onDrag {
-				rotationController.setSpeed(speed / buttonRotationSpeedConfig.regular.value)
-				rotationController.rotate3D(it.x, it.y, startX, startY)
+				val radiansPerPixel = Math.toRadians(speed / buttonRotationSpeedConfig.regular.value)
+				val rotation = TransformInterpolators.rotateXY(
+					(it.y - startY) * radiansPerPixel,
+					-(it.x - startX) * radiansPerPixel,
+					startX,
+					startY
+				)
+				val dragRotation = navigation.getAsAbsoluteInterpolator(rotation, dragStartGlobalToViewerSpaceTransform)
+				navigationAnimator.animate(navigation, dragRotation, Duration.ZERO)
 			}
 		}
 
@@ -518,12 +605,24 @@ object NavigationTool : ViewerTool() {
 		val keyRotation = painteraActionSet("key-rotate", NavigationActionType.Rotate) {
 			mapOf(-1 to KEY_ROTATE_LEFT, 1 to KEY_ROTATE_RIGHT).forEach { (direction, key) ->
 
+				var keyRotationHold: Job? = null
+
 				KEY_PRESSED(key, keysExclusive = false) {
 					verify { allowRotationsProperty() }
 					onAction {
-						rotationController.setSpeed(direction * speed)
-						rotationController.rotateAroundAxis(targetPositionObservable.x, targetPositionObservable.y, keyRotationAxis.get())
+						if (keyRotationHold?.isActive != true) {
+							val rotation = RelativeTransformInterpolator { elapsedSeconds ->
+								val (x, y) = navigation.targetPanelPosition.let { it.x to it.y }
+								val degreesPerSecond = direction * (speed * KEY_STEPS_PER_SECOND).coerceAtMost(MAX_KEY_ROTATION_DEGREES_PER_SECOND)
+								Transforms.rotation(keyRotationAxis.get(), Math.toRadians(degreesPerSecond * elapsedSeconds), x, y)
+							}
+							keyRotationHold = navigationAnimator.animate(navigation, rotation, cycleCount = INDEFINITE)
+						}
 					}
+				}
+				KEY_RELEASED(key, keysExclusive = false) {
+					consume = false
+					onAction { keyRotationHold?.cancel() }
 				}
 			}
 		}
@@ -543,12 +642,12 @@ object NavigationTool : ViewerTool() {
 	private fun midiResetRotationAction(): MidiActionSet? {
 		return activeViewer?.let { target ->
 			DeviceManager.xTouchMini?.let { device ->
-				targetPositionObservable?.let { targetPos ->
+				viewerPanelNavigation?.let { navigation ->
 					painteraMidiActionSet(NavigationKeys.REMOVE_ROTATION.name, device, target, NavigationActionType.Rotate) {
 						MidiButtonEvent.BUTTON_PRESSED(18) {
 							name = "midi_remove_rotation"
 							verifyEventNotNull()
-							onAction { InvokeOnJavaFXApplicationThread { resetRotationController.removeRotationCenteredAt(targetPos.x, targetPos.y) } }
+							onAction { InvokeOnJavaFXApplicationThread { removeRotationCenteredAt(navigation) } }
 						}
 					}
 				}
@@ -575,9 +674,16 @@ object NavigationTool : ViewerTool() {
 							verify { allowRotationsProperty() }
 							onAction {
 								InvokeOnJavaFXApplicationThread {
-									val direction = it!!.value.toInt().sign
-									rotationController.setSpeed(direction * speed)
-									rotationController.rotateAroundAxis(targetPosition.x, targetPosition.y, axis)
+									val signedSpeed = it!!.value.toInt().sign * speed
+									val magnitude = signedSpeed.absoluteValue
+									val duration = if (magnitude > 1) (log10(magnitude) * 100).milliseconds else Duration.ZERO
+									val rotation = TransformInterpolators.rotate(axis, Math.toRadians(signedSpeed), targetPosition.x, targetPosition.y)
+									navigationAnimator.animate(
+										navigation = viewerPanelNavigation!!,
+										transformInterpolation = rotation,
+										durationPerCycle = duration,
+										animationInterpolation = EASE_BOTH,
+									)
 								}
 							}
 						}

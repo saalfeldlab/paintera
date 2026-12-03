@@ -8,7 +8,7 @@ import javafx.scene.input.KeyEvent.KEY_PRESSED
 import javafx.scene.input.MouseButton
 import javafx.scene.input.MouseEvent
 import javafx.scene.input.MouseEvent.MOUSE_CLICKED
-import javafx.util.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import net.imglib2.RandomAccessibleInterval
@@ -36,15 +36,22 @@ import org.janelia.saalfeldlab.paintera.control.modes.ControlMode
 import org.janelia.saalfeldlab.paintera.control.modes.NavigationTool
 import org.janelia.saalfeldlab.paintera.control.modes.ShapeInterpolationMode
 import org.janelia.saalfeldlab.paintera.control.modes.getInterpolantPrompt
-import org.janelia.saalfeldlab.paintera.control.navigation.TranslationController
+import org.janelia.saalfeldlab.paintera.state.ViewerPanelNavigation
+import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigationState
+import org.janelia.saalfeldlab.paintera.state.viewerSpaceToViewerPanelTransform
 import org.janelia.saalfeldlab.paintera.control.paint.ViewerMask
 import org.janelia.saalfeldlab.paintera.control.tools.ViewerTool
 import org.janelia.saalfeldlab.paintera.control.tools.paint.Fill2DTool
 import org.janelia.saalfeldlab.paintera.control.tools.paint.SamTool
 import org.janelia.saalfeldlab.paintera.paintera
+import org.janelia.saalfeldlab.paintera.control.navigation.NavigationAnimator
 import org.janelia.saalfeldlab.util.convertRAI
 import org.janelia.saalfeldlab.util.extendValue
+import org.janelia.saalfeldlab.util.TransformInterpolators
+import org.janelia.saalfeldlab.util.fx.Transforms
+import org.janelia.saalfeldlab.util.fx.Transforms.conjugateBy
 import org.janelia.saalfeldlab.util.get
+import kotlin.time.Duration
 
 internal class ShapeInterpolationTool(
 	private val controller: ShapeInterpolationController<*>,
@@ -121,13 +128,24 @@ internal class ShapeInterpolationTool(
 
 	private val disabledViewerActions = { vat: ViewerAndTransforms ->
 		val globalTransformManager = paintera.baseView.manager()
-		val translator = TranslationController(globalTransformManager, vat.globalToViewerTransform)
+		val disabledViewerNavigation = ViewerPanelNavigation(
+			ViewerSpaceNavigationState(globalTransformManager),
+			{ vat.viewerSpaceToViewerPanelTransform() },
+			vat.viewer().createMousePositionOrCenterBinding()
+		)
 		arrayOf(
 			painteraDragActionSet("disabled_view_translate_xy", NavigationActionType.Pan) {
 				relative = true
 				verify { it.isSecondaryButtonDown }
 				verify { controller.controllerState != ShapeInterpolationController.ControllerState.Interpolate }
-				onDrag { translator.translate(it.x - startX, it.y - startY) }
+				onDrag {
+					val translation = TransformInterpolators.translate(it.x - startX, it.y - startY)
+					NavigationAnimator().animate(
+						navigation = disabledViewerNavigation,
+						transformInterpolation = translation,
+						durationPerCycle = Duration.ZERO
+					)
+				}
 			},
 			painteraActionSet("disabled_view_move_to_cursor", NavigationActionType.Pan, ignoreDisable = true) {
 				MOUSE_CLICKED(MouseButton.PRIMARY) {
@@ -136,7 +154,11 @@ internal class ShapeInterpolationTool(
 						val viewer = vat.viewer()
 						val x = viewer.width / 2 - viewer.mouseXProperty.value
 						val y = viewer.height / 2 - viewer.mouseYProperty.value
-						translator.translate(x, y, 0.0, Duration.millis(500.0))
+						NavigationAnimator().animate(
+							navigation = disabledViewerNavigation,
+							transformInterpolation = TransformInterpolators.translate(x, y),
+							durationPerCycle = 500.milliseconds,
+						)
 					}
 				}
 			},
@@ -153,18 +175,14 @@ internal class ShapeInterpolationTool(
 			val viewer = vat.viewer()
 			val dX = viewer.width / 2 - viewer.mouseXProperty.value
 			val dY = viewer.height / 2 - viewer.mouseYProperty.value
-			val delta = doubleArrayOf(dX, dY, 0.0)
 
-			val globalTransform = paintera.baseView.manager().transform
-			TranslationController.translateFromViewer(
-				globalTransform,
-				vat.globalToViewerTransform.transformCopy,
-				delta
-			)
+			val globalToViewerSpaceTransform = paintera.baseView.manager().transform
+			val translatedViewerSpaceTransform = vat.viewerSpaceToViewerPanelTransform()
+				.conjugateBy(Transforms.translation(dX, dY))
+			globalToViewerSpaceTransform.preConcatenate(translatedViewerSpaceTransform)
 
-			val resultActiveGlobalToViewer = activeViewerAndTransforms!!.displayTransform.transformCopy
-				.concatenate(activeViewerAndTransforms!!.viewerSpaceToViewerTransform.transformCopy)
-				.concatenate(globalTransform)
+			val resultActiveGlobalToViewer = activeViewerAndTransforms!!.viewerSpaceToViewerPanelTransform()
+				.concatenate(globalToViewerSpaceTransform)
 
 			val depth = depthAt(resultActiveGlobalToViewer)
 			requestSamPrediction(depth, refresh = true, provideGlobalToViewerTransform = resultActiveGlobalToViewer) {
