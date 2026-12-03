@@ -8,6 +8,10 @@ import net.imglib2.realtransform.AffineTransform3D
 import kotlin.math.round
 import kotlin.math.sqrt
 
+enum class Axis {
+	X, Y, Z
+}
+
 object Transforms {
 
 	@JvmStatic
@@ -26,7 +30,7 @@ object Transforms {
 		this[2, 0], this[2, 1], this[2, 2], this[2, 3]
 	)
 
-	private fun AffineGet.scales() = DoubleArray(numDimensions()) { axis ->
+	fun AffineGet.scales() = DoubleArray(numDimensions()) { axis ->
 		var sumOfSquares = 0.0
 		for (row in 0 until numDimensions())
 			sumOfSquares += get(row, axis) * get(row, axis)
@@ -53,4 +57,36 @@ object Transforms {
 		require(from.numDimensions() == to.numDimensions()) { "cannot relate ${from.numDimensions()}D to ${to.numDimensions()}D" }
 		return relativeScale(from.scales(), to.scales(), tolerance)
 	}
+
+	@JvmStatic
+	fun AffineTransform3D.conjugateBy(other: AffineTransform3D): AffineTransform3D {
+		val original = copy()
+		set(inverse())
+		concatenate(other)
+		concatenate(original)
+		return this
+	}
+
+	@JvmStatic
+	@JvmOverloads
+	fun translation(dX: Double, dY: Double, dZ: Double = 0.0) = AffineTransform3D().apply {
+		translate(dX, dY, dZ)
+	}
+
+	@JvmStatic
+	@JvmOverloads
+	fun zoom(scaleFactor: Double, x: Double = 0.0, y: Double = 0.0) = AffineTransform3D().apply {
+		translate(-x, -y, 0.0)
+		scale(scaleFactor)
+		translate(x, y, 0.0)
+	}
+
+	@JvmStatic
+	@JvmOverloads
+	fun rotation(axis: Axis, radians: Double, x: Double = 0.0, y: Double = 0.0) = AffineTransform3D().apply {
+		translate(-x, -y, 0.0)
+		rotate(axis.ordinal, radians)
+		translate(x, y, 0.0)
+	}
 }
+

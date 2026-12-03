@@ -1,7 +1,6 @@
 package org.janelia.saalfeldlab.paintera.control.actions.state
 
 import javafx.event.Event
-import javafx.util.Duration
 import net.imglib2.RealPoint
 import net.imglib2.Volatile
 import net.imglib2.realtransform.AffineTransform3D
@@ -9,8 +8,12 @@ import net.imglib2.type.numeric.IntegerType
 import net.imglib2.type.numeric.RealType
 import org.janelia.saalfeldlab.fx.actions.Action
 import org.janelia.saalfeldlab.fx.actions.VerifiablePropertyActionState
-import org.janelia.saalfeldlab.fx.actions.verifiable
-import org.janelia.saalfeldlab.paintera.control.modes.NavigationTool
+import org.janelia.saalfeldlab.paintera.control.navigation.NavigationAnimator
+import org.janelia.saalfeldlab.paintera.state.ViewerPanelNavigation
+import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigationState
+import org.janelia.saalfeldlab.paintera.state.viewerSpaceToViewerPanelTransform
+import org.janelia.saalfeldlab.util.TransformInterpolators
+import kotlin.time.Duration.Companion.milliseconds
 import org.janelia.saalfeldlab.paintera.paintera
 import org.janelia.saalfeldlab.paintera.state.SourceState
 import org.janelia.saalfeldlab.paintera.state.label.ConnectomicsLabelState
@@ -113,10 +116,6 @@ open class NavigationActionState<S : SourceState<*, *>>(
 	vararg additionalDelegates : Any
 ) : ViewerAndSourceActionState<S>(viewerActionState, sourceState, *additionalDelegates) {
 
-	var translationController by verifiable("Translation Controller for Active Viewer") { NavigationTool.translationController }
-	var rotationController by verifiable("Rotation Controller for Active Viewer") { NavigationTool.rotationController }
-	var zoomController by verifiable("Zoom Controller for Active Viewer") { NavigationTool.zoomController }
-
 	fun translateToCoordinate( x: Double? = null, y: Double? = null, z: Double? = null) {
 		val source = sourceState.dataSource
 		val sourceToGlobalTransform = AffineTransform3D().also { source.getSourceTransform(viewer.state.timepoint, 0, it) }
@@ -144,6 +143,11 @@ open class NavigationActionState<S : SourceState<*, *>>(
 		val deltaY = viewer.height / 2.0 - newViewerCenter.getDoublePosition(1)
 		val deltaZ = 0 - newViewerCenter.getDoublePosition(2)
 
-		translationController.translate(deltaX, deltaY, deltaZ, Duration(300.0))
+		val navigation = ViewerPanelNavigation(
+			ViewerSpaceNavigationState(paintera.baseView.manager()),
+			{ viewerAndTransforms.viewerSpaceToViewerPanelTransform() },
+			viewer.createMousePositionOrCenterBinding()
+		)
+		NavigationAnimator().animate(navigation, TransformInterpolators.translate(deltaX, deltaY, deltaZ), 300.milliseconds)
 	}
 }

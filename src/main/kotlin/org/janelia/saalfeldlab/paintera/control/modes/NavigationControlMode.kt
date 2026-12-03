@@ -1,19 +1,20 @@
 package org.janelia.saalfeldlab.paintera.control.modes
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import javafx.animation.Animation.INDEFINITE
+import javafx.animation.Interpolator.EASE_BOTH
 import javafx.beans.property.SimpleBooleanProperty
 import javafx.beans.property.SimpleDoubleProperty
 import javafx.beans.property.SimpleObjectProperty
 import javafx.collections.FXCollections
+import kotlinx.coroutines.Job
 import javafx.collections.ObservableList
 import javafx.scene.input.KeyCode
 import javafx.scene.input.KeyEvent.KEY_PRESSED
 import javafx.scene.input.KeyEvent.KEY_RELEASED
 import javafx.scene.input.ScrollEvent
-import javafx.util.Duration
 import net.imglib2.realtransform.AffineTransform3D
 import org.janelia.saalfeldlab.control.VPotControl.DisplayType
-import org.janelia.saalfeldlab.fx.ObservablePosition
 import org.janelia.saalfeldlab.fx.actions.*
 import org.janelia.saalfeldlab.fx.extensions.LazyForeignMap
 import org.janelia.saalfeldlab.fx.extensions.LazyForeignValue
@@ -36,25 +37,35 @@ import org.janelia.saalfeldlab.paintera.control.actions.AllowedActions
 import org.janelia.saalfeldlab.paintera.control.actions.NavigationActionType
 import org.janelia.saalfeldlab.paintera.control.actions.navigation.GoToCoordinate
 import org.janelia.saalfeldlab.paintera.control.navigation.*
-import org.janelia.saalfeldlab.paintera.control.navigation.Rotate.Axis
+import org.janelia.saalfeldlab.util.fx.Axis
+import org.janelia.saalfeldlab.util.fx.Transforms
 import org.janelia.saalfeldlab.paintera.data.XyzView
 import org.janelia.saalfeldlab.paintera.control.tools.Tool
 import org.janelia.saalfeldlab.paintera.control.tools.ViewerTool
 import org.janelia.saalfeldlab.paintera.paintera
 import org.janelia.saalfeldlab.paintera.properties
+import org.janelia.saalfeldlab.util.TransformInterpolators
+import org.janelia.saalfeldlab.paintera.control.navigation.NavigationAnimator
+import org.janelia.saalfeldlab.paintera.state.ViewerPanelNavigation
+import org.janelia.saalfeldlab.util.RelativeTransformInterpolator
+import org.janelia.saalfeldlab.paintera.state.viewerSpaceToViewerPanelTransform
 import org.janelia.saalfeldlab.paintera.state.SourceStateBackendN5
 import org.janelia.saalfeldlab.paintera.state.SourceStateWithBackend
+import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigationState
 import org.janelia.saalfeldlab.paintera.state.metadata.MetadataState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.absoluteValue
+import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sign
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import org.janelia.saalfeldlab.paintera.state.metadata.transform
 
-/**
- * Mode which registers Navigation controls. One [Tool] for all Navigation [Action]
- *
- */
+private const val KEY_STEPS_PER_SECOND = 30.0
+private const val MAX_KEY_ROTATION_DEGREES_PER_SECOND = 450.0
+
 object NavigationControlMode : AbstractToolMode() {
 
 	/**
@@ -85,8 +96,8 @@ object NavigationTool : ViewerTool() {
 		paintera.baseView.manager()
 	}
 
-	private val globalTransform by LazyForeignValue({ paintera }) {
-		AffineTransform3D().apply { globalTransformManager.addListener { set(it) } }
+	private val viewerSpaceNavigationState by LazyForeignValue({ globalTransformManager }) {
+		ViewerSpaceNavigationState(globalTransformManager)
 	}
 
 
@@ -98,6 +109,7 @@ object NavigationTool : ViewerTool() {
 
 	private val speed: Double by speedProperty.nonnull()
 
+	private val navigationAnimator by LazyForeignValue({ viewerSpaceNavigationState }) { NavigationAnimator() }
 
 	override fun activate() {
 		with(properties.navigationConfig) {
@@ -120,11 +132,13 @@ object NavigationTool : ViewerTool() {
 					property.unbind()
 			}
 		}
+		subscriptions += activeViewerProperty.subscribe { _, _ -> navigationAnimator.cancelAnimation() }
 		super.activate()
 	}
 
 	override fun deactivate() {
 		super.deactivate()
+		navigationAnimator.cancelAnimation()
 		allowRotationsProperty.unbind()
 		buttonRotationSpeedConfig.apply {
 			regular.unbind()
@@ -140,52 +154,35 @@ object NavigationTool : ViewerTool() {
 	override val name: String = "Navigation"
 	override val keyTrigger = null /* This is typically the default, so no binding to actively switch to it. */
 
-	val viewerTransform by LazyForeignValue({ activeViewerAndTransforms }) { viewerAndTransforms ->
-		viewerAndTransforms?.run {
-			AffineTransform3D().apply {
-				viewer().addTransformListener { set(it) }
-			}
-		}
-	}
-	val translationController by LazyForeignValue({ activeViewerAndTransforms }) { viewerAndTransforms ->
-		viewerAndTransforms?.run {
-			TranslationController(globalTransformManager, globalToViewerTransform)
-		}
-	}
-
-	val zoomController by LazyForeignValue({ activeViewerAndTransforms }) {
-		Zoom(globalTransformManager, viewerTransform)
-	}
-
 	val keyRotationAxis by LazyForeignValue({ activeViewerAndTransforms }) {
 		SimpleObjectProperty(Axis.Z)
-	}
-
-	val rotationController by LazyForeignValue({ activeViewerAndTransforms }) {
-		Rotate(globalTransformManager, it!!.globalToViewerTransform)
-	}
-
-	val resetRotationController by LazyForeignValue({ activeViewerAndTransforms }) {
-		RemoveRotation(viewerTransform, globalTransform, {
-			globalTransformManager.setTransformAndAnimate(it, Duration(300.0))
-		}, globalTransformManager)
 	}
 
 	val targetPositionObservable by LazyForeignValue({ activeViewerAndTransforms }) {
 		it?.viewer()?.createMousePositionOrCenterBinding()
 	}
 
+	val viewerPanelNavigation by LazyForeignValue({ activeViewerAndTransforms }) { activeVaT ->
+		activeVaT?.let {
+			ViewerPanelNavigation(
+				viewerSpaceNavigationState,
+				{ it.viewerSpaceToViewerPanelTransform() },
+				targetPositionObservable!!
+			)
+		}
+	}
 	override val actionSets by LazyForeignMap({ activeViewerAndTransforms }) { viewerAndTransforms ->
 		viewerAndTransforms?.run {
 			val actionSets = mutableListOf<ActionSet?>()
 			actionSets += speedModifierActions()
-			actionSets += translateAlongNormalActions(translationController!!)
-			actionSets += translateInPlaneActions(translationController!!)
-			actionSets += zoomActions(zoomController, targetPositionObservable!!)
+			//TODO: probably can aggregate to a `viewerPanelNavigationActions`
+			actionSets += translateAlongNormalActions(viewerPanelNavigation!!)
+			actionSets += translateInPlaneActions(viewerPanelNavigation!!)
+			actionSets += zoomActions(viewerPanelNavigation!!)
 
-			actionSets += rotationActions(targetPositionObservable!!, keyRotationAxis, resetRotationController)
+			actionSets += rotationActions(viewerPanelNavigation!!, keyRotationAxis)
 			actionSets += goToPositionAction()
-			actionSets += sliceDimensionActions(translationController!!)
+			actionSets += sliceDimensionActions()
 			actionSets += nonSpatialSliceActions()
 			actionSets.filterNotNull().toMutableList()
 		} ?: mutableListOf()
@@ -214,9 +211,9 @@ object NavigationTool : ViewerTool() {
 	}
 
 
-	private fun translateAlongNormalActions(translationController: TranslationController): List<ActionSet?> {
+	private fun translateAlongNormalActions(navigation: ViewerPanelNavigation): List<ActionSet?> {
 
-		fun scrollActions(translationController: TranslationController): ActionSet {
+		fun scrollActions(navigation: ViewerPanelNavigation): ActionSet {
 			data class ScrollSpeedStruct(val name: String, val speed: Double, val keysInit: Action<ScrollEvent>.() -> Unit)
 			return painteraActionSet("scroll-translate-along-normal", NavigationActionType.Slice) {
 				listOf(
@@ -228,7 +225,8 @@ object NavigationTool : ViewerTool() {
 						name = "${this@painteraActionSet.name}.$actionName"
 						onAction {
 							val delta = -ControlUtils.getBiggestScroll(it).sign * speed
-							translationController.translate(0.0, 0.0, delta)
+							val translation = TransformInterpolators.translate(0.0, 0.0, delta)
+							navigationAnimator.animate( navigation, translation, Duration.ZERO )
 						}
 						this.keysInit()
 					}
