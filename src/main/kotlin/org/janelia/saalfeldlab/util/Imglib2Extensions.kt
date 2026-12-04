@@ -27,8 +27,9 @@ fun RealInterval.isNotEmpty() = !isEmpty()
 infix fun Interval.union(other: Interval?): Interval = other?.let { Intervals.union(this, other) } ?: this
 infix fun Interval.intersect(other: Interval?): Interval = other?.let { Intervals.intersect(this, other) } ?: this
 infix fun RealInterval.union(other: RealInterval?): RealInterval = other?.let { Intervals.union(this, other) } ?: this
-infix fun RealInterval.intersect(other: RealInterval?): RealInterval = other?.let { Intervals.intersect(this, other) }
-	?: this
+infix fun RealInterval.intersect(other: RealInterval?): RealInterval = other?.let { Intervals.intersect(this, other) } ?: this
+operator fun Interval.contains(other: Interval) = Intervals.contains(this, other)
+operator fun RealInterval.contains(other: RealInterval) = Intervals.contains(this, other)
 
 fun Interval.numElements() = Intervals.numElements(this)
 

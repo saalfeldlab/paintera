@@ -8,8 +8,12 @@ import org.janelia.saalfeldlab.fx.extensions.createNonNullValueBinding
 import org.janelia.saalfeldlab.fx.ortho.OrthogonalViews
 import org.janelia.saalfeldlab.paintera.config.*
 import org.janelia.saalfeldlab.paintera.config.sam.SamServiceConfigNode
+import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigation
 import org.janelia.saalfeldlab.paintera.paintera
+import org.janelia.saalfeldlab.paintera.control.navigation.NavigationAnimator
 import org.janelia.saalfeldlab.paintera.viewer3d.OrthoSliceFX
+import org.janelia.saalfeldlab.util.AbsoluteTransformInterpolator
+import kotlin.time.Duration.Companion.milliseconds
 
 class SettingsView private constructor(val vBox: VBox ) : TitledPane("Settings", vBox) {
 
@@ -31,7 +35,12 @@ class SettingsView private constructor(val vBox: VBox ) : TitledPane("Settings",
 	private val scaleBarConfigNode = ScaleBarOverlayConfigNode(paintera.properties.scaleBarOverlayConfig)
 
 	private val bookmarkConfigNode = BookmarkConfigNode(paintera.properties.bookmarkConfig) {
-		paintera.baseView.manager().setTransformAndAnimate(it.globalTransformCopy, paintera.properties.bookmarkConfig.getTransitionTime())
+		val navigation = ViewerSpaceNavigation(paintera.baseView.manager())
+		NavigationAnimator().animate(
+			navigation = navigation,
+			transformInterpolation = AbsoluteTransformInterpolator.between(navigation.state.globalToViewerSpaceTransform, it.globalTransformCopy),
+			durationPerCycle = paintera.properties.bookmarkConfig.getTransitionTime().toMillis().milliseconds,
+		)
 		paintera.baseView.viewer3D().setAffine(it.viewer3DTransformCopy, paintera.properties.bookmarkConfig.getTransitionTime())
 	}
 
