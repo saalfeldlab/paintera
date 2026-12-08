@@ -2,6 +2,7 @@ package org.janelia.saalfeldlab.paintera.control.navigation
 
 import net.imglib2.realtransform.AffineTransform3D
 import org.janelia.saalfeldlab.util.fx.Axis
+import org.janelia.saalfeldlab.paintera.FxToolkit
 import org.janelia.saalfeldlab.paintera.state.GlobalTransformManager
 import org.janelia.saalfeldlab.paintera.state.ViewerPanelNavigation
 import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigationState
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Test
 import kotlin.time.Duration
 
+@FxToolkit
 class NavigationControllerTest {
 
 	private val x = 37.0

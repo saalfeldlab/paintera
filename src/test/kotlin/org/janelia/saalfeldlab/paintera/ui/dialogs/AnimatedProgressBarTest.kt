@@ -5,10 +5,12 @@ import javafx.beans.property.SimpleStringProperty
 import kotlinx.coroutines.javafx.awaitPulse
 import kotlinx.coroutines.runBlocking
 import org.janelia.saalfeldlab.fx.util.InvokeOnJavaFXApplicationThread
+import org.janelia.saalfeldlab.paintera.FxToolkit
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import kotlin.test.Test
 
+@FxToolkit
 class AnimatedProgressBarTest {
 
 	@Test
