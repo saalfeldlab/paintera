@@ -23,7 +23,7 @@ annotation class PainteraTestApp
  * JUnit 5 extension that provides PainteraTestApplication instances as test method parameters
  * when annotated with @PainteraApp.
  */
-class PainteraTestApplicationExtension : ParameterResolver, AfterEachCallback {
+class PainteraTestApplicationExtension : FxToolkitExtension(), ParameterResolver, AfterEachCallback {
     
     companion object {
         private val NAMESPACE = ExtensionContext.Namespace.create(PainteraTestApplicationExtension::class.java)

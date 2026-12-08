@@ -13,8 +13,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.janelia.saalfeldlab.fx.util.InvokeOnJavaFXApplicationThread
 import org.junit.jupiter.api.extension.BeforeEachCallback
+import org.junit.jupiter.api.extension.ConditionEvaluationResult
+import org.junit.jupiter.api.extension.ExecutionCondition
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.extension.ExtensionContext
+import java.awt.GraphicsEnvironment
 
 object ApplicationTestUtils {
 
@@ -158,6 +161,13 @@ interface LocalPreloader {
 @ExtendWith(FxToolkitExtension::class)
 annotation class FxToolkit
 
-class FxToolkitExtension : BeforeEachCallback {
+open class FxToolkitExtension : BeforeEachCallback, ExecutionCondition {
+
+	override fun evaluateExecutionCondition(context: ExtensionContext): ConditionEvaluationResult =
+		if (GraphicsEnvironment.isHeadless())
+			ConditionEvaluationResult.disabled("JavaFX toolkit requires a display")
+		else
+			ConditionEvaluationResult.enabled("display available")
+
 	override fun beforeEach(context: ExtensionContext) = ApplicationTestUtils.ensureToolkit()
 }
