@@ -25,9 +25,10 @@ import org.janelia.saalfeldlab.bdv.fx.viewer.render.screenspace.RenderFilter
 import net.imglib2.realtransform.Translation3D
 import org.janelia.saalfeldlab.bdv.fx.viewer.render.screenspace.ScreenImageProvider
 import org.janelia.saalfeldlab.net.imglib2.converter.ARGBColorConverter
+import org.janelia.saalfeldlab.paintera.FxToolkit
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CompletableFuture
 import java.util.function.Function
@@ -37,6 +38,7 @@ import kotlin.math.abs
 private typealias Image = ArrayImg<ARGBType, IntArray>
 
 /** a filtered source through the renderer itself: the levels, the frame and the repainted region are the renderer's */
+@FxToolkit
 class FilteredRenderTest {
 
 	private class Display(private val size: Int) : TransformAwareRenderTargetGeneric<Image> {
@@ -54,22 +56,27 @@ class FilteredRenderTest {
 
 	private val display = Display(16)
 
-	private val renderer: MultiResolutionRendererGeneric<Image> = CompletableFuture<MultiResolutionRendererGeneric<Image>>().also { created ->
-		/* the renderer starts an animation timer */
-		Platform.runLater {
-			val images = object : MultiResolutionRendererGeneric.ImageGenerator<Image> {
-				override fun create(width: Int, height: Int): Image = ArrayImgs.argbs(width.toLong(), height.toLong())
-				override fun create(width: Int, height: Int, other: Image): Image = create(width, height)
-			}
-			created.complete(
-				MultiResolutionRendererGeneric(
-					display, PainterThreadFx { }, doubleArrayOf(1.0), 30_000_000L, false, TaskExecutors.fixedThreadPool(2), true,
-					AccumulateProjectorARGB.factory, CacheControl.Dummy(), Function { it }, images,
-					ToIntFunction { it.dimension(0).toInt() }, ToIntFunction { it.dimension(1).toInt() }
+	private lateinit var renderer: MultiResolutionRendererGeneric<Image>
+
+	@BeforeEach
+	fun createRenderer() {
+		renderer = CompletableFuture<MultiResolutionRendererGeneric<Image>>().also { created ->
+			/* the renderer starts an animation timer */
+			Platform.runLater {
+				val images = object : MultiResolutionRendererGeneric.ImageGenerator<Image> {
+					override fun create(width: Int, height: Int): Image = ArrayImgs.argbs(width.toLong(), height.toLong())
+					override fun create(width: Int, height: Int, other: Image): Image = create(width, height)
+				}
+				created.complete(
+					MultiResolutionRendererGeneric(
+						display, PainterThreadFx { }, doubleArrayOf(1.0), 30_000_000L, false, TaskExecutors.fixedThreadPool(2), true,
+						AccumulateProjectorARGB.factory, CacheControl.Dummy(), Function { it }, images,
+						ToIntFunction { it.dimension(0).toInt() }, ToIntFunction { it.dimension(1).toInt() }
+					)
 				)
-			)
-		}
-	}.get()
+			}
+		}.get()
+	}
 
 	@AfterEach
 	fun stopTimer() = renderer.animation.stop()
@@ -138,18 +145,5 @@ class FilteredRenderTest {
 		/* past the pixel of padding the renderer adds, the frame is as it was */
 		assertSamePixels(sectionThree, partly, FinalInterval(longArrayOf(0, 0), longArrayOf(15, 4)))
 		assertSamePixels(sectionThree, partly, FinalInterval(longArrayOf(11, 0), longArrayOf(15, 15)))
-	}
-
-	companion object {
-
-		@JvmStatic
-		@BeforeAll
-		fun startToolkit() {
-			try {
-				Platform.startup { }
-			} catch (_: IllegalStateException) {
-				/* already running */
-			}
-		}
 	}
 }
