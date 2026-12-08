@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
+@FxToolkit
 class WindowDimensionsTest {
 
 	@Test

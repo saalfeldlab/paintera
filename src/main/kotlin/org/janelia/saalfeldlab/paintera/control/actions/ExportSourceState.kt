@@ -1,5 +1,6 @@
 package org.janelia.saalfeldlab.paintera.control.actions
 
+import gnu.trove.set.hash.TLongHashSet
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javafx.beans.property.*
 import javafx.scene.control.Alert
@@ -50,16 +51,24 @@ import org.janelia.saalfeldlab.paintera.state.metadata.MultiScaleMetadataState
 import org.janelia.saalfeldlab.paintera.state.metadata.ngffMetadataCopy
 import org.janelia.saalfeldlab.paintera.ui.dialogs.AnimatedProgressBarAlert
 import org.janelia.saalfeldlab.paintera.ui.dialogs.PainteraAlerts
+import org.janelia.saalfeldlab.labels.blocks.LabelBlockLookup
+import org.janelia.saalfeldlab.labels.blocks.LabelBlockLookupKey
 import org.janelia.saalfeldlab.util.PainteraCache
+import org.janelia.saalfeldlab.util.grids.LabelBlockLookupAllBlocks
+import org.janelia.saalfeldlab.util.grids.LabelBlockLookupNoBlocks
 import org.janelia.saalfeldlab.util.convertRAI
+import org.janelia.saalfeldlab.util.intersect
+import org.janelia.saalfeldlab.util.asIterable
 import org.janelia.saalfeldlab.util.interval
 import org.janelia.saalfeldlab.util.n5.N5Helpers.MAX_ID_KEY
 import org.janelia.saalfeldlab.util.n5.N5Helpers.PAINTERA_NAMESPACE
 import org.janelia.saalfeldlab.util.n5.N5Helpers.forEachBlock
 import org.janelia.saalfeldlab.util.n5.N5Helpers.forEachBlockExists
 import org.janelia.saalfeldlab.util.n5.SpatialMapping
+import org.janelia.saalfeldlab.util.translate
 import org.janelia.scicomp.n5.zstandard.ZstandardCompression
 import org.scijava.annotations.Index
+import kotlin.collections.forEachIndexed
 import kotlin.coroutines.cancellation.CancellationException
 
 private val LOG = KotlinLogging.logger {  }
@@ -82,6 +91,7 @@ class ExportSourceState {
 	val maxIdProperty = SimpleLongProperty(-1)
 	val sourceStateProperty = SimpleObjectProperty<ConnectomicsLabelState<*, *>?>()
 	val sourceProperty = SimpleObjectProperty<MaskedSource<*, *>?>()
+	val labelBlockLookupProperty = SimpleObjectProperty<LabelBlockLookup?>()
 
 	val datasetProperty = SimpleStringProperty()
 	val exportLocationProperty = SimpleStringProperty()
@@ -90,6 +100,7 @@ class ExportSourceState {
 	val scaleLevelProperty = SimpleIntegerProperty(0)
 	val dataTypeProperty = SimpleObjectProperty(DataType.UINT64)
 	val storageFormatProperty = SimpleObjectProperty<StorageFormat?>(null)
+	val exportLabelsProperty = SimpleObjectProperty<LongArray?>(null)
     val compressionProperty = SimpleObjectProperty<Compression?>(null)
 
 	val hasUncommittedCanvas: Boolean
@@ -104,7 +115,8 @@ class ExportSourceState {
 		reader: N5Reader,
 		dataset: String,
 		isLabelMultiset: Boolean,
-		mapFragmentToSegment: Boolean
+		mapFragmentToSegment: Boolean,
+		exportLabels: TLongHashSet? = null
 	): RandomAccessibleInterval<out NativeType<*>>? {
 
 		val backend = getBackend() ?: return null
@@ -127,7 +139,11 @@ class ExportSourceState {
 			else getFragmentId
 
 		val exportSource = committedSource.convertRAI(typeVal) { src, target ->
-			target.setInteger(src.exportId())
+			val id = src.exportId()
+			if (exportLabels != null && !exportLabels.contains(id))
+				target.setInteger(Label.BACKGROUND)
+			else
+				target.setInteger(id)
 			if (target == invalidVal)
 				target.setInteger(Label.BACKGROUND)
 		}
@@ -198,25 +214,83 @@ class ExportSourceState {
 		/* only a key-value container can be asked which blocks exist; otherwise every block is written */
 		val n5 = metadataState.reader as? GsonKeyValueN5Reader
 
+		val mapFragmentToSegment = segmentFragmentMappingProperty.value
+
+		/** Fragment/Segment IDs to export. If [mapFragmentToSegment], then exported as segments, otherwise as fragments.
+		 * List can be mixed, since there should not be any overlap of fragment and segments IDs (except when they are the same, i.e. no mapping).
+		 *
+		 * If [null] export all IDs */
+		val idsToExport = exportLabelsProperty.value?.let { TLongHashSet(it) }
+
 		val committedRAI = exportableSourceRAI(
 			metadataState.reader,
 			sourceMetadata.path,
 			metadataState.isLabelMultiset,
-			this@ExportSourceState.segmentFragmentMappingProperty.value
+			mapFragmentToSegment,
+			idsToExport
 		) ?: return null
 		val sourceAttributes: DatasetAttributes = sourceMetadata.attributes
 
 		/* the crop over this level, in source order with the non-spatial axes whole; null exports the whole dataset block for block */
-		val cropInterval = metadataState.xyzView.xyzCrop?.takeIf { exportCropProperty.value }?.let { cropInterval(metadataState, scaleLevel, sourceAttributes.dimensions, it) }
-		val exportRAI = cropInterval?.let { Views.zeroMin(Views.interval(committedRAI, it)) } ?: committedRAI
-		val exportTranslation = cropInterval?.let { ngffMetadata.translation.withCropOffset(it, ngffMetadata.scale, spatialMapping) } ?: ngffMetadata.translation
-		val exportDimensions = cropInterval?.dimensionsAsLongArray() ?: sourceAttributes.dimensions
+		val cropIntervalInSourceSpace = metadataState.xyzView.xyzCrop?.takeIf { exportCropProperty.value }?.let { cropInterval(metadataState, scaleLevel, sourceAttributes.dimensions, it) }
+
+		/* get the RAI, translation, and dimensions, respecting a crop if one was provided. */
+		val exportRAI = cropIntervalInSourceSpace?.let { Views.zeroMin(Views.interval(committedRAI, it)) } ?: committedRAI
+		val exportTranslation = cropIntervalInSourceSpace?.let { ngffMetadata.translation.withCropOffset(it, ngffMetadata.scale, spatialMapping) } ?: ngffMetadata.translation
+		val exportDimensions = cropIntervalInSourceSpace?.dimensionsAsLongArray() ?: sourceAttributes.dimensions
 
 		val exportAttributes = DatasetAttributes(exportDimensions, sourceAttributes.chunkSize, dataType, compression)
 
-		val iterationGrid = CellGrid(exportDimensions, sourceAttributes.blockSize)
+		val exportGrid = CellGrid(exportDimensions, sourceAttributes.blockSize)
 		val sourceGrid = CellGrid(sourceAttributes.dimensions, sourceAttributes.blockSize)
-		val totalBlocks = iterationGrid.gridDimensions.reduce { acc, dim -> acc * dim }
+
+		val blockLookup = (labelBlockLookupProperty.value ?: sourceStateProperty.value?.labelBlockLookup)?.takeUnless { it is LabelBlockLookupNoBlocks || it is LabelBlockLookupAllBlocks }
+
+		val sourceBlocksToExport = blockLookup?.let { lookup ->
+			val ids = idsToExport ?: return@let null
+			val fragmentIds = ids.takeUnless { mapFragmentToSegment } ?: backend.fragmentSegmentAssignment.getFragments(ids)
+
+			val sourceBlocksWithFragments = mutableSetOf<Interval>().apply {
+				fragmentIds.forEach { fragment ->
+					val sourceBlockWithFragment = lookup.read(LabelBlockLookupKey(scaleLevel, fragment))
+					addAll(sourceBlockWithFragment)
+					true
+				}
+			}
+			sourceBlocksWithFragments
+		}
+
+		val exportToSourceTranslation = cropIntervalInSourceSpace?.minAsLongArray()
+		fun Interval.exportToSourceInterval(): Interval {
+			return exportToSourceTranslation?.let { translate(*it) } ?: this
+		}
+
+		val negativeCropTranslation = exportToSourceTranslation?.clone()?.also { it.forEachIndexed { idx, min -> it[idx] = -min } }
+		fun Interval.sourceToExportInterval(): Interval {
+			return negativeCropTranslation?.let { translate(*it) } ?: this
+		}
+
+
+		fun exportBlocks(exportInterval: Interval): List<Interval> {
+
+			val clippedInterval = exportInterval intersect exportRAI
+			if (Intervals.isEmpty(clippedInterval))
+				return emptyList()
+
+			val firstBlock = LongArray(exportGrid.numDimensions())
+			val lastBlock = LongArray(exportGrid.numDimensions())
+			exportGrid.getCellPosition(clippedInterval.minAsLongArray(), firstBlock)
+			exportGrid.getCellPosition(clippedInterval.maxAsLongArray(), lastBlock)
+			return exportGrid.cellIntervals().interval(FinalInterval(firstBlock, lastBlock)).asIterable().map { FinalInterval(it) }
+		}
+
+		val exportBlocksToWrite = sourceBlocksToExport?.let { sourceBlocks ->
+			sourceBlocks
+				.filter { sourceBlock -> n5 == null || n5.anyBlockExists(sourceMetadata.path, sourceGrid, sourceBlock) }
+				.flatMapTo(mutableSetOf()) { sourceBlock -> exportBlocks(sourceBlock.sourceToExportInterval()) }
+		}
+
+		val totalBlocks = exportBlocksToWrite?.size?.toLong() ?: exportGrid.gridDimensions.reduce { acc, dim -> acc * dim }
 		val count = SimpleIntegerProperty(0)
 		val labelProp = SimpleStringProperty("Blocks Processed:\t0 / $totalBlocks").apply {
 			bind(count.createNonNullValueBinding { "Blocks Processed:\t$it / $totalBlocks" })
@@ -247,25 +321,29 @@ class ExportSourceState {
 			if (maxIdProperty.value > -1)
 				writer.setAttribute(dataset, "$PAINTERA_NAMESPACE/$MAX_ID_KEY", maxIdProperty.value)
 			val scaleLevelDataset = "$dataset/s$scaleLevel"
-			val writeBlock = { cellInterval: Interval ->
-				exportBlock<UnsignedLongType>(exportRAI, cellInterval, writer, scaleLevelDataset, createdAttributes)
+
+
+			fun writeExportBlock(exportBlock: Interval) {
+				exportBlock<UnsignedLongType>(exportRAI, exportBlock, writer, scaleLevelDataset, createdAttributes)
+				incrementWritten()
+			}
+
+			fun exportExportInterval(exportInterval: Interval) {
+				exportBlocks(exportInterval)
+					.filter { n5 == null || n5.anyBlockExists(sourceMetadata.path, sourceGrid, it.exportToSourceInterval()) }
+					.forEach { writeExportBlock(it) }
+				incrementProcessed()
 			}
 
 			when {
-				/* the export grid is the source grid, so an existing source block is an export block */
-				cropInterval == null && n5 != null -> forEachBlockExists(n5, sourceMetadata.path, { incrementProcessed() }) { cellInterval ->
-					writeBlock(cellInterval)
-					incrementWritten()
+				exportBlocksToWrite != null -> coroutineScope {
+					exportBlocksToWrite.forEach { exportBlock -> launch { writeExportBlock(exportBlock); incrementProcessed() } }
+				}
+				cropIntervalInSourceSpace == null && n5 != null -> forEachBlockExists(n5, sourceMetadata.path, { incrementProcessed() }) { cellInterval ->
+					writeExportBlock(cellInterval)
 				}
 
-				else -> forEachBlock(iterationGrid) { cellInterval ->
-					val sourceBlockInterval = cropInterval?.let { Intervals.translate(cellInterval, *it.minAsLongArray()) } ?: cellInterval
-					if (n5 == null || n5.anyBlockExists(sourceMetadata.path, sourceGrid, sourceBlockInterval)) {
-						writeBlock(cellInterval)
-						incrementWritten()
-					}
-					incrementProcessed()
-				}
+				else -> forEachBlock(exportGrid) { exportBlock -> exportExportInterval(exportBlock) }
 			}
 			Paintera.n5Factory.remove(exportLocation)
 		}

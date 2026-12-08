@@ -14,6 +14,7 @@ import java.util.stream.Stream
 import kotlin.test.assertEquals
 
 
+@FxToolkit
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SplashScreenTest {
 

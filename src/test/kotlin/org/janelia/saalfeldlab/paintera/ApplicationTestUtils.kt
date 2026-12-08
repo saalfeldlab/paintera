@@ -10,7 +10,14 @@ import javafx.application.Preloader.ProgressNotification
 import javafx.application.Preloader.StateChangeNotification.Type.*
 import javafx.stage.Stage
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.janelia.saalfeldlab.fx.util.InvokeOnJavaFXApplicationThread
+import org.junit.jupiter.api.extension.BeforeEachCallback
+import org.junit.jupiter.api.extension.ConditionEvaluationResult
+import org.junit.jupiter.api.extension.ExecutionCondition
+import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.api.extension.ExtensionContext
+import java.awt.GraphicsEnvironment
 
 object ApplicationTestUtils {
 
@@ -24,6 +31,19 @@ object ApplicationTestUtils {
 		}
 		spinIdle.run()
 		true
+	}
+
+	fun ensureToolkit() {
+		try {
+			Platform.startup { }
+		} catch (_: IllegalStateException) {
+		}
+		val alive = runBlocking {
+			withTimeoutOrNull(10_000) { InvokeOnJavaFXApplicationThread { }.join() } != null
+		}
+		check(alive) { "The JavaFX toolkit is not running. It likely already was exited." }
+		Platform.setImplicitExit(false)
+		initSpinIdle
 	}
 
 	inline fun <reified P : Preloader> launchPreloader(args: Array<String> = emptyArray()): TestApplication<P> {
@@ -61,6 +81,7 @@ object ApplicationTestUtils {
 	): A {
 		val appClass = T::class.java
 
+		ensureToolkit()
 		preloader.notifyProgress(1.0)
 		preloader.notifyStateChange(BEFORE_LOAD)
 
@@ -133,4 +154,20 @@ class PainteraTestApplication(paintera: Paintera, stage: Stage) : TestApplicatio
 
 interface LocalPreloader {
 	var preloader: Preloader?
+}
+
+@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+@ExtendWith(FxToolkitExtension::class)
+annotation class FxToolkit
+
+open class FxToolkitExtension : BeforeEachCallback, ExecutionCondition {
+
+	override fun evaluateExecutionCondition(context: ExtensionContext): ConditionEvaluationResult =
+		if (GraphicsEnvironment.isHeadless())
+			ConditionEvaluationResult.disabled("JavaFX toolkit requires a display")
+		else
+			ConditionEvaluationResult.enabled("display available")
+
+	override fun beforeEach(context: ExtensionContext) = ApplicationTestUtils.ensureToolkit()
 }

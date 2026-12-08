@@ -3,7 +3,6 @@ package org.janelia.saalfeldlab.paintera
 import org.janelia.saalfeldlab.bdv.fx.viewer.multibox.MultiBoxOverlayConfig
 import bdv.viewer.Interpolation
 import bdv.viewer.Source
-import javafx.application.Platform
 import javafx.beans.InvalidationListener
 import javafx.beans.binding.Bindings
 import javafx.beans.property.SimpleBooleanProperty
@@ -56,15 +55,19 @@ import org.janelia.saalfeldlab.paintera.control.modes.ControlMode
 import org.janelia.saalfeldlab.paintera.control.modes.NavigationControlMode
 import org.janelia.saalfeldlab.paintera.control.modes.ToolMode
 import org.janelia.saalfeldlab.paintera.control.navigation.DisplayTransformUpdateOnResize
+import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigation
+import org.janelia.saalfeldlab.util.AbsoluteTransformInterpolator
 import org.janelia.saalfeldlab.paintera.data.mask.MaskedSource
 import org.janelia.saalfeldlab.paintera.ui.StatusBar.Companion.createPainteraStatusBar
 import org.janelia.saalfeldlab.paintera.control.actions.OpenSource
+import org.janelia.saalfeldlab.paintera.control.navigation.NavigationAnimator
 import org.janelia.saalfeldlab.paintera.ui.dialogs.create.CreateDataset
 import org.janelia.saalfeldlab.paintera.ui.dialogs.ExportSourceDialog
 import org.slf4j.LoggerFactory
 import java.lang.invoke.MethodHandles
 import java.util.Arrays
 import java.util.function.Supplier
+import kotlin.time.Duration.Companion.milliseconds
 
 class PainteraDefaultHandlers(private val paintera: PainteraMainWindow, paneWithStatus: BorderPaneWithStatusBars) {
 
@@ -337,7 +340,13 @@ class PainteraDefaultHandlers(private val paintera: PainteraMainWindow, paneWith
 						BookmarkSelectionDialog(properties.bookmarkConfig.unmodifiableBookmarks)
 							.showAndWaitForBookmark()
 							.ifPresent { bm ->
-								baseView.manager().setTransformAndAnimate(bm.globalTransformCopy, properties.bookmarkConfig.getTransitionTime())
+								val navigation = ViewerSpaceNavigation(baseView.manager())
+								val kotlinDuration = properties.bookmarkConfig.getTransitionTime().toMillis().milliseconds
+								NavigationAnimator().animate(
+									navigation = navigation,
+									transformInterpolation = AbsoluteTransformInterpolator.between(navigation.state.globalToViewerSpaceTransform, bm.globalTransformCopy),
+									durationPerCycle = kotlinDuration,
+								)
 								baseView.viewer3D().setAffine(bm.viewer3DTransformCopy, properties.bookmarkConfig.getTransitionTime())
 							}
 					}

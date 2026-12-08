@@ -5,15 +5,16 @@ import net.imglib2.type.label.Label
 import org.janelia.saalfeldlab.fx.ui.ObjectField.InvalidUserInput
 
 /**
- * Label ids typed into a text field. Entries are split on commas and newlines and trimmed; an entry is
+ * Label ids typed into a text field. Entries are split on commas and whitespace and trimmed; an entry is
  * only digits, optionally with a trailing `.` or `.0*`, and leading zeros are dropped. Invalid entries are ignored.
  */
 object LabelIdText {
 
-	private val ID_ENTRY = Regex("""0*(\d+)(?:\.0*)?""")
+	private val ENTRY_SEPARATOR = Regex("""[,\s]+""")
+	private val ID_ENTRY =Regex("""0*(\d+)(?:\.0*)?""")
 
 	private fun parseEntries(text: String?): List<Long> = text.orEmpty()
-		.split(',', '\n')
+		.split(ENTRY_SEPARATOR)
 		.map { it.trim() }
 		.filter { it.isNotEmpty() }
 		.mapNotNull { entry -> ID_ENTRY.matchEntire(entry)?.groupValues?.get(1)?.toULongOrNull()?.toLong() }

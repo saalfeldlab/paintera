@@ -1,5 +1,6 @@
 package org.janelia.saalfeldlab.paintera.ui.dialogs
 
+import javafx.application.Platform
 import javafx.beans.binding.ObjectBinding
 import javafx.collections.FXCollections
 import javafx.collections.ObservableList
@@ -13,9 +14,11 @@ import javafx.scene.layout.ColumnConstraints
 import javafx.scene.layout.GridPane
 import javafx.scene.layout.HBox
 import javafx.scene.layout.Priority
+import javafx.scene.layout.VBox
 import javafx.stage.DirectoryChooser
 import javafx.util.StringConverter
 import net.imglib2.type.numeric.RealType
+import org.janelia.saalfeldlab.fx.Buttons
 import org.janelia.saalfeldlab.fx.actions.painteraActionSet
 import org.janelia.saalfeldlab.fx.extensions.createNonNullValueBinding
 import org.janelia.saalfeldlab.fx.extensions.set
@@ -30,6 +33,8 @@ import org.janelia.saalfeldlab.paintera.Constants
 import org.janelia.saalfeldlab.paintera.PainteraBaseKeys
 import org.janelia.saalfeldlab.paintera.PainteraBaseKeys.namedCombinationsCopy
 import org.janelia.saalfeldlab.paintera.PainteraBaseView
+import org.janelia.saalfeldlab.paintera.Style
+import org.janelia.saalfeldlab.paintera.addStyleClass
 import org.janelia.saalfeldlab.paintera.control.actions.ExportSourceState
 import org.janelia.saalfeldlab.paintera.control.actions.ExportSourceState.Companion.COMPRESSION_INDEX
 import org.janelia.saalfeldlab.paintera.control.actions.ExportSourceState.Companion.DEFAULT_COMPRESSION
@@ -40,6 +45,7 @@ import org.janelia.saalfeldlab.paintera.serialization.GsonExtensions.get
 import org.janelia.saalfeldlab.paintera.state.SourceStateBackendN5
 import org.janelia.saalfeldlab.paintera.state.label.CommitHandler
 import org.janelia.saalfeldlab.paintera.state.label.ConnectomicsLabelState
+import org.janelia.saalfeldlab.paintera.ui.LabelIdText
 import org.janelia.saalfeldlab.paintera.ui.menus.PainteraMenuItems
 import org.janelia.saalfeldlab.util.PainteraCache
 import org.janelia.saalfeldlab.util.PainteraCache.Companion.distinctDisplayStrings
@@ -239,6 +245,52 @@ object ExportSourceDialog {
             }
 
             add(smallOptions, 0, 3, GridPane.REMAINING, 1)
+            add(exportLabelsPane(state), 0, 4, GridPane.REMAINING, 1)
+        }
+    }
+
+    private fun exportLabelsPane(state: ExportSourceState): TitledPane {
+        val labels = FXCollections.observableArrayList<Long>()
+        val listView = ListView(labels).apply {
+            prefHeight = 120.0
+            selectionModel.selectionMode = SelectionMode.MULTIPLE
+        }
+        val idsField = TextField().apply {
+            promptText = "list ids (comma or whitespace)"
+            HBox.setHgrow(this, Priority.ALWAYS)
+        }
+        val exportSpecificLabels = CheckBox("Export Specific Labels?")
+        val titledPane = TitledPane().apply {
+            graphic = exportSpecificLabels
+            isExpanded = false
+            isAnimated = false
+        }
+        val sync = {
+            state.exportLabelsProperty.value = labels.takeIf { exportSpecificLabels.isSelected && it.isNotEmpty() }?.toLongArray()
+        }
+        exportSpecificLabels.selectedProperty().subscribe { _ -> sync() }
+        titledPane.expandedProperty().subscribe { _ ->
+            Platform.runLater { titledPane.scene?.window?.sizeToScene() }
+        }
+        val addButton = Buttons.withTooltip(null, "Add labels to export") {
+            labels.addAll(LabelIdText.parseIds(idsField.text).filter { it !in labels })
+            labels.sort()
+            idsField.clear()
+            sync()
+        }.apply { addStyleClass(Style.ADD_ICON) }
+        val removeButton = Buttons.withTooltip(null, "Remove the entered labels, or the selected ones if none are entered") {
+            val entered = LabelIdText.parseIds(idsField.text)
+            if (entered.isEmpty())
+                labels.removeAll(listView.selectionModel.selectedItems.toList())
+            else
+                labels.removeAll(entered.toSet())
+            idsField.clear()
+            sync()
+        }.apply { addStyleClass(Style.REMOVE_ICON) }
+        return titledPane.apply {
+            content = VBox(5.0, listView, HBox(5.0, idsField, addButton, removeButton).apply { alignment = Pos.CENTER_LEFT }).apply {
+                disableProperty().bind(exportSpecificLabels.selectedProperty().not())
+            }
         }
     }
 

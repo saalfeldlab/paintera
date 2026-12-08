@@ -4,6 +4,7 @@ import bdv.cache.CacheControl;
 import bdv.viewer.Interpolation;
 import bdv.viewer.Source;
 import bdv.viewer.render.AccumulateProjectorFactory;
+import javafx.animation.AnimationTimer;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -28,6 +29,8 @@ import java.util.function.Function;
 public abstract class RenderUnit implements PainterThreadFx.Paintable {
 	private static Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 	protected final ObjectProperty<RenderResult> renderResultProperty = new SimpleObjectProperty<>();
+	protected final DisplayImages displayImages = new DisplayImages();
+	private final AnimationTimer displayTimer = new DisplayImagesPollTimer(displayImages, renderResultProperty);
 	private final ObjectProperty<double[]> screenScalesProperty = new SimpleObjectProperty<>(ScreenScalesConfig.defaultScreenScalesCopy());
 	protected final ThreadGroup threadGroup;
 	protected final Function<Source<?>, Interpolation> interpolation;
@@ -59,6 +62,27 @@ public abstract class RenderUnit implements PainterThreadFx.Paintable {
 		this.targetRenderNanos = targetRenderNanos;
 		this.renderingTaskExecutor = renderingTaskExecutor;
 		this.useVolatileIfAvailable = useVolatileIfAvailable;
+		displayTimer.start();
+	}
+
+    /// DisplayImages has a multi-buffer setup, and
+	private static class DisplayImagesPollTimer extends AnimationTimer {
+
+        private final DisplayImages displayImages;
+        private final ObjectProperty<RenderResult> resultProperty;
+
+        DisplayImagesPollTimer(DisplayImages displayImages, ObjectProperty<RenderResult> renderResultProperty) {
+			this.displayImages = displayImages;
+            resultProperty = renderResultProperty;
+        }
+
+		@Override
+		public void handle(final long now) {
+
+			final RenderResult result = displayImages.popReadyImage();
+			if (result != null)
+				resultProperty.set(result);
+		}
 	}
 
 	public void stopRendering() {
@@ -68,6 +92,7 @@ public abstract class RenderUnit implements PainterThreadFx.Paintable {
 			render.cancelRepaints();
 		}
 		painterThread.stopRendering();
+		displayTimer.stop();
 	}
 
 	/**
@@ -208,6 +233,7 @@ public abstract class RenderUnit implements PainterThreadFx.Paintable {
 		return renderResultProperty;
 	}
 
+
 	public synchronized long[] getDimensions() {
 
 		return dimensions;
@@ -237,18 +263,15 @@ public abstract class RenderUnit implements PainterThreadFx.Paintable {
 		private final Image image;
 		private final Interval screenInterval;
 		private final RealInterval renderTargetRealInterval;
-		private final int screenScaleIndex;
 
 		public RenderResult(
 				final Image image,
 				final Interval screenInterval,
-				final RealInterval renderTargetRealInterval,
-				final int screenScaleIndex) {
+				final RealInterval renderTargetRealInterval) {
 
 			this.image = image;
 			this.screenInterval = screenInterval;
 			this.renderTargetRealInterval = renderTargetRealInterval;
-			this.screenScaleIndex = screenScaleIndex;
 		}
 
 		public Image getImage() {
@@ -266,9 +289,10 @@ public abstract class RenderUnit implements PainterThreadFx.Paintable {
 			return renderTargetRealInterval;
 		}
 
-		public int getScreenScaleIndex() {
+		public double getScreenScaleFactor() {
 
-			return screenScaleIndex;
+			final long size = screenInterval.max(0) - screenInterval.min(0);
+			return (renderTargetRealInterval.realMax(0) - renderTargetRealInterval.realMin(0)) / size;
 		}
 	}
 }

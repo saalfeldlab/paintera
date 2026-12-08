@@ -33,6 +33,7 @@ import bdv.cache.CacheControl;
 import io.github.oshai.kotlinlogging.KLogger;
 import io.github.oshai.kotlinlogging.KotlinLogging;
 import javafx.scene.canvas.GraphicsContext;
+import javafx.util.Subscription;
 import kotlin.Unit;
 import org.janelia.saalfeldlab.bdv.fx.viewer.render.ViewerRenderUnit;
 import bdv.viewer.Interpolation;
@@ -41,7 +42,6 @@ import bdv.viewer.Source;
 import bdv.viewer.SourceAndConverter;
 import bdv.viewer.TransformListener;
 import bdv.viewer.ViewerOptions.Values;
-import javafx.animation.AnimationTimer;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
@@ -71,6 +71,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -192,7 +193,7 @@ public class ViewerPanelFX
 				taskExecutor
 		);
 
-		startRenderAnimator();
+		drawRenderedImages();
 
 		/* initialize the prefWidth and width properties. */
 		setPrefWidth(this.options.getWidth());
@@ -564,53 +565,62 @@ public class ViewerPanelFX
 		return renderUnit;
 	}
 
-	private void startRenderAnimator() {
+	private void drawRenderedImages() {
 
-		new AnimationTimer() {
+		renderUnit.getRenderedImageProperty().subscribe((_, renderResult) -> {
+			try {
+				if (renderResult == null)
+					return;
 
-			private ViewerRenderUnit.RenderResult renderResult = null;
+				final Image image = renderResult.getImage();
+				if (image == null)
+					return;
 
-			@Override
-			public void handle(long now) {
+				synchronized (image) {
+					final Interval screenInterval = renderResult.getScreenInterval();
+					final RealInterval renderTargetRealInterval = renderResult.getRenderTargetRealInterval();
 
-				try {
-					final var result = renderUnit.getRenderedImageProperty().get();
-					if (result == null || result == renderResult)
-						return;
-					renderResult = result;
+					double imgX = renderTargetRealInterval.realMin(0);
+					double imgW = renderTargetRealInterval.realMax(0) - imgX;
+					double imgY = renderTargetRealInterval.realMin(1);
+					double imgH = renderTargetRealInterval.realMax(1) - imgY;
 
-					final Image image = renderResult.getImage();
-					if (image == null)
-						return;
+					long screenX = screenInterval.min(0);
+					long screenY = screenInterval.min(1);
+					long screenW = screenInterval.dimension(0);
+					long screenH = screenInterval.dimension(1);
 
-                    synchronized (image) {
-                        final Interval screenInterval = renderResult.getScreenInterval();
-                        final RealInterval renderTargetRealInterval = renderResult.getRenderTargetRealInterval();
+					GraphicsContext graphics = canvasPane.getCanvas().getGraphicsContext2D();
+					/* Read the doc for why we do this. */
+					drawImageEffectiveSrcCopyBlendMode(
+							graphics,
+							image,
+							imgX, imgY, imgW, imgH,
+							screenX, screenY, screenW, screenH);
 
-                        double imgX = renderTargetRealInterval.realMin(0);
-                        double imgW = renderTargetRealInterval.realMax(0) - imgX;
-                        double imgY = renderTargetRealInterval.realMin(1);
-                        double imgH = renderTargetRealInterval.realMax(1) - imgY;
+					notifyListeners(renderResult);
+				}
+			} catch (Exception e) {
+				LOG.error(e, () -> "Exception drawing the rendered image");
+			}
+		});
+	}
 
-                        long screenX = screenInterval.min(0);
-                        long screenY = screenInterval.min(1);
-                        long screenW = screenInterval.dimension(0);
-                        long screenH = screenInterval.dimension(1);
+	private List<Consumer<ViewerRenderUnit.RenderResult>> listeners = new ArrayList<>();
 
-                        GraphicsContext graphics = canvasPane.getCanvas().getGraphicsContext2D();
-                        /* Read the doc for why we do this. */
-                        drawImageEffectiveSrcCopyBlendMode(
-                                graphics,
-                                image,
-                                screenX, screenY, screenW, screenH,
-                                imgX, imgY, imgW, imgH);
-                    }
-                } catch (Exception e) {
-                    LOG.error(e, () -> "Exception in ViewerPanelFX RenderAnimation Timer");
-                }
-            }
-        }.start();
-    }
+	public Subscription subscribe(Consumer<ViewerRenderUnit.RenderResult> listener) {
+		//TOOD ensure thread safe
+		listeners.add(listener);
+		return () -> listeners.remove(listener);
+	}
+
+	private void notifyListeners(ViewerRenderUnit.RenderResult renderResult) {
+		for (var listener : listeners) {
+			listener.accept(renderResult);
+		}
+	}
+
+
 
     /**
      * JavaFX canvas has no SRC_COPY blend mode. To achieve the same effect, we need to ensure either:
@@ -633,8 +643,8 @@ public class ViewerPanelFX
     private static void drawImageEffectiveSrcCopyBlendMode(
             GraphicsContext graphics,
             Image image,
-            double screenX, double screenY, double screenW, double screenH,
-            double imgX, double imgY, double imgW, double imgH) {
+			double imgX, double imgY, double imgW, double imgH,
+			double screenX, double screenY, double screenW, double screenH) {
 
         /* `clearRect` would be neater, but see the doc above for why we can't do that. */
         graphics.save();

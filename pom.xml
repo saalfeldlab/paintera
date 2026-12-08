@@ -646,13 +646,6 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<configuration>
 					<argLine>-XX:SoftRefLRUPolicyMSPerMB=10</argLine>
-					<excludes>
-						<exclude>**PainteraBaseViewTest**</exclude>
-						<exclude>**WindowDimensionsTest**</exclude>
-						<exclude>**AnimatedProgressBarTest**</exclude>
-						<exclude>**SplashScreenTest**</exclude>
-						<exclude>**SamRenderNonVolatileTest**</exclude>
-					</excludes>
 				</configuration>
 			</plugin>
             <plugin>

@@ -28,6 +28,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+@FxToolkit
 public class PainteraBaseViewTest {
 
 	@Test

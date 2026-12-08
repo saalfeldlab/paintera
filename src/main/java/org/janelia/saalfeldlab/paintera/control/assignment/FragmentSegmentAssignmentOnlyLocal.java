@@ -176,9 +176,7 @@ public class FragmentSegmentAssignmentOnlyLocal extends FragmentSegmentAssignmen
 
 
         Long segmentId = fragmentToSegmentMap.get(fragmentId);
-        final long id = segmentId == null ? fragmentId : segmentId;
-        LOG.trace(() -> "Returning %s for fragment %s: ".formatted(id, fragmentId));
-		return id;
+        return segmentId == null ? fragmentId : segmentId;
 	}
 
 	@Override
@@ -186,6 +184,22 @@ public class FragmentSegmentAssignmentOnlyLocal extends FragmentSegmentAssignmen
 
         final TLongHashSet fragments = segmentToFragmentsMap.get(segmentId);
 		return fragments == null ? new TLongHashSet(new long[]{segmentId}) : new TLongHashSet(fragments);
+	}
+
+	@Override
+	public TLongHashSet getFragments(final TLongSet segmentIds) {
+
+		final NonBlockingHashMapLong<TLongHashSet> segmentToFragments = segmentToFragmentsMap;
+		final TLongHashSet fragments = new TLongHashSet();
+		segmentIds.forEach(segmentId -> {
+			final TLongHashSet segmentFragments = segmentToFragments.get(segmentId);
+			if (segmentFragments == null)
+				fragments.add(segmentId);
+			else
+				fragments.addAll(segmentFragments);
+			return true;
+		});
+		return fragments;
 	}
 
 	/**

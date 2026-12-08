@@ -9,10 +9,8 @@ import javafx.event.Event
 import javafx.scene.input.KeyCode
 import javafx.scene.input.KeyEvent.KEY_PRESSED
 import javafx.scene.input.KeyEvent.KEY_RELEASED
-import javafx.util.Duration
 import javafx.util.Subscription
 import kotlinx.coroutines.*
-import kotlinx.coroutines.javafx.awaitPulse
 import net.imglib2.Interval
 import net.imglib2.algorithm.labeling.ConnectedComponents
 import net.imglib2.algorithm.morphology.distance.DistanceTransform
@@ -47,6 +45,8 @@ import org.janelia.saalfeldlab.paintera.control.ShapeInterpolationController.Con
 import org.janelia.saalfeldlab.paintera.control.ShapeInterpolationController.SliceInfo
 import org.janelia.saalfeldlab.paintera.control.actions.AllowedActions
 import org.janelia.saalfeldlab.paintera.control.actions.NavigationActionType
+import org.janelia.saalfeldlab.paintera.state.ViewerSpaceNavigation
+import org.janelia.saalfeldlab.util.AbsoluteTransformInterpolator
 import org.janelia.saalfeldlab.paintera.control.actions.PaintActionType
 import org.janelia.saalfeldlab.paintera.control.modes.PromptFromInterpolant.*
 import org.janelia.saalfeldlab.paintera.control.modes.ShapeInterpolationMode.SamAutoInterpolantStyle
@@ -63,6 +63,7 @@ import org.janelia.saalfeldlab.paintera.control.tools.shapeinterpolation.ShapeIn
 import org.janelia.saalfeldlab.paintera.control.tools.shapeinterpolation.ShapeInterpolationTool
 import org.janelia.saalfeldlab.paintera.data.mask.MaskInfo
 import org.janelia.saalfeldlab.paintera.data.mask.MaskedSource
+import org.janelia.saalfeldlab.paintera.control.navigation.NavigationAnimator
 import org.janelia.saalfeldlab.samlink.decode.SamPointLabel
 import org.janelia.saalfeldlab.samlink.decode.SamPrompt
 import org.janelia.saalfeldlab.util.*
@@ -72,6 +73,7 @@ import org.kordamp.ikonli.fontawesome6.FontAwesomeRegular
 import org.kordamp.ikonli.fontawesome6.FontAwesomeSolid
 import java.util.concurrent.CancellationException
 import kotlin.math.ceil
+import kotlin.time.Duration.Companion.milliseconds
 
 private val LOG = KotlinLogging.logger { }
 
@@ -515,24 +517,21 @@ class ShapeInterpolationMode<D : IntegerType<D>>(val controller: ShapeInterpolat
 
 		lateinit var job: Job
 		job = CoroutineScope(Dispatchers.Main + SupervisorJob()).launch(start = CoroutineStart.LAZY) {
-			paintera.baseView.manager().apply {
-				var finished = false
-				val timeline = setTransformAndAnimate(globalTransform, Duration(300.0)) {
-					controllerState = ControllerState.Select
-					finished = true
-				}
-				job.invokeOnCompletion { cause ->
-					when (cause) {
-						null -> Unit
-						is CancellationException -> timeline.stop()
-						else -> LOG.error(cause) { "Error moving to slice $globalTransform" }
-					}
-				}
-				/* This ensures the job doesn't finish until the timeline is stopped .*/
-				while (!finished) {
-					awaitPulse()
+			val navigation = ViewerSpaceNavigation(paintera.baseView.manager())
+			val animation = NavigationAnimator().animate(
+				navigation = navigation,
+				transformInterpolation = AbsoluteTransformInterpolator.between(navigation.state.globalToViewerSpaceTransform, globalTransform),
+				durationPerCycle = 300.milliseconds,
+			)
+			job.invokeOnCompletion { cause ->
+				when (cause) {
+					null -> Unit
+					is CancellationException -> animation.cancel()
+					else -> LOG.error(cause) { "Error moving to slice $globalTransform" }
 				}
 			}
+			animation.join()
+			controllerState = ControllerState.Select
 		}
 		job.start()
 		return job

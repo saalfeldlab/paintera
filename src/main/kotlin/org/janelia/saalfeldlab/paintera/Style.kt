@@ -84,6 +84,7 @@ enum class Style(val style: String, vararg classes: String) : StyleGroup by Styl
 	REMOVE_ICON("remove", FONT_ICON),
 	ACCEPT_ICON("accept", FONT_ICON),
 	REJECT_ICON("reject", FONT_ICON, IGNORE_DISABLE),
+	LOCK_ICON("lock-segment", FONT_ICON),
 	UNLOCK_ICON("unlock-segment", FONT_ICON),
 	GO_TO_ICON("go-to-segment", FONT_ICON);
 

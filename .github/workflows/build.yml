@@ -19,24 +19,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-
-      - name: Cache m2 folder
-        uses: actions/cache@v4
-        env:
-          cache-name: cache-m2
-        with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-build-${{ env.cache-name }}
-          restore-keys: |
-            ${{ runner.os }}-build-${{ env.cache-name }}-
-            ${{ runner.os }}-build-
-            ${{ runner.os }}-
-
       - name: Set up JDK
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
+          cache: 'maven'
           server-id: github
           server-username: GITHUB_ACTOR
           server-password: GITHUB_TOKEN

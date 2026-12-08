@@ -5,7 +5,6 @@ import bdv.viewer.Interpolation
 import bdv.viewer.Source
 import bdv.viewer.SourceAndConverter
 import bdv.viewer.render.AccumulateProjectorFactory
-import javafx.scene.image.Image
 import net.imglib2.parallel.TaskExecutor
 import net.imglib2.realtransform.AffineTransform3D
 import net.imglib2.type.numeric.ARGBType
@@ -104,23 +103,10 @@ open class BaseRenderUnit(
 
 		if (skipOverlays) {
 			val imgBeforeOverlays = target.setBufferedImage(null)
-			renderResultProperty.set(
-				RenderResult(
-					imgBeforeOverlays,
-					screenInterval,
-					renderTargetRealInterval,
-					renderedScreenScaleIndex
-				)
-			)
-		} else target.drawOverlays { img: Image? ->
-			renderResultProperty.set(
-				RenderResult(
-					img,
-					screenInterval,
-					renderTargetRealInterval,
-					renderedScreenScaleIndex
-				)
-			)
+			renderResultProperty.set(RenderResult(imgBeforeOverlays, screenInterval, renderTargetRealInterval))
+		} else {
+			val renderedImage = target.bufferedImage ?: return
+			displayImages.updateImage(renderedImage, screenInterval, renderTargetRealInterval)
 		}
 	}
 }

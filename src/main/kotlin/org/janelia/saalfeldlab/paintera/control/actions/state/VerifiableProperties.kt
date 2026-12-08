@@ -115,11 +115,7 @@ interface LabelActionState<S, D, T> : SourceStateActionState<S>
 	fun fragmentsForActiveSegments(fragments: LongArray): LongArray {
 		val fragments = activeFragments()
 		val segments = activeSegments(fragments)
-		val fragmentsForSegments = segments.fold(TLongHashSet()) { set, it ->
-			set.addAll(assignment.getFragments(it))
-			set
-		}
-		return fragmentsForSegments.toArray()
+		return assignment.getFragments(TLongHashSet(segments)).toArray()
 	}
 
 	fun blocksWithLabel(level: Int,vararg labels: Long): List<Interval> {
