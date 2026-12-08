@@ -30,12 +30,12 @@ public class FragmentsInSelectedSegments extends ObservableWithListenersList {
 
 	private void update() {
 
-		final TLongHashSet newSelectedFragments = new TLongHashSet();
 		final TLongSet selectedSegments = activeSegments.getSegments();
+		final TLongHashSet newFragments;
 		synchronized (selectedSegments) {
-			selectedSegments.forEach(id -> newSelectedFragments.addAll(activeSegments.getAssignment().getFragments(id)));
+			newFragments = activeSegments.getAssignment().getFragments(selectedSegments);
 		}
-		this.selectedFragments = newSelectedFragments;
+        this.selectedFragments = newFragments;
 		stateChanged();
 	}
 

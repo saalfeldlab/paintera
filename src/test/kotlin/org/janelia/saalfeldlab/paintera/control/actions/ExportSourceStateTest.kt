@@ -3,6 +3,11 @@ package org.janelia.saalfeldlab.paintera.control.actions
 import bdv.cache.SharedQueue
 import kotlinx.coroutines.runBlocking
 import net.imglib2.FinalInterval
+import net.imglib2.Interval
+import net.imglib2.img.cell.CellGrid
+import org.janelia.saalfeldlab.labels.blocks.LabelBlockLookup
+import org.janelia.saalfeldlab.labels.blocks.LabelBlockLookupKey
+import org.janelia.saalfeldlab.labels.blocks.n5.LabelBlockLookupFromN5Relative
 import net.imglib2.RandomAccessibleInterval
 import net.imglib2.img.array.ArrayImgs
 import net.imglib2.type.label.Label
@@ -433,6 +438,174 @@ class ExportSourceStateTest {
 		assertArrayEquals(expectedResolution, exportedMetadata.resolution, 1e-9) { "exported resolution for $testCase" }
 		assertArrayEquals(expectedTranslation, exportedMetadata.translation, 1e-9) { "exported translation for $testCase" }
 		exportWriter.remove("")
+	}
+
+	@ParameterizedTest
+	@FieldSource("croppedExportCases")
+	fun `export of selected labels writes only those labels through the block lookup`(testCase: TestCase, @TempDir tmp: Path) {
+		val writer = TestData.newWriter(testCase, tmp)
+		val dimensions = TestData.defaultDimensions(testCase)
+		val dataset = TestData.createRaw(writer, testCase, "labels", dimensions)
+		val s0 = "$dataset/s0".takeIf { writer.datasetExists("$dataset/s0") } ?: dataset
+		val blockSize = writer.getDatasetAttributes(s0).blockSize
+		val blockGrid = CellGrid(dimensions, blockSize)
+		val numBlocks = blockGrid.gridDimensions.reduce { acc, dim -> acc * dim }
+
+		val labelAt = { position: LongArray ->
+			val blockPosition = LongArray(3) { position[it] / blockSize[it] }
+			1L + 2 * blockGrid.getCellGridIndexFlat(blockPosition) + (position[0] % 2)
+		}
+		val labels = ArrayImgs.unsignedLongs(*dimensions)
+		val labelsCursor = labels.localizingCursor()
+		val position = LongArray(3)
+		while (labelsCursor.hasNext()) {
+			labelsCursor.fwd()
+			labelsCursor.localize(position)
+			labelsCursor.get().set(labelAt(position))
+		}
+		N5Utils.saveBlock(labels, writer, s0, writer.getDatasetAttributes(s0))
+
+		val lookup = object : LabelBlockLookup {
+			override fun getType() = "TEST"
+
+			override fun read(key: LabelBlockLookupKey): Array<Interval> {
+				val blockIndex = (key.id - 1) / 2
+				if (key.id < 1 || blockIndex >= numBlocks)
+					return emptyArray()
+				val blockMin = LongArray(3)
+				val blockMax = LongArray(3)
+				blockGrid.getCellInterval(LongArray(3).also { blockGrid.getCellGridPositionFlat(blockIndex, it) }, blockMin, blockMax)
+				return arrayOf(FinalInterval(blockMin, blockMax))
+			}
+
+			override fun write(key: LabelBlockLookupKey, vararg intervals: Interval) = Unit
+		}
+
+		val firstSelectedBlock = blockGrid.getCellGridIndexFlat(longArrayOf(1, 1, 1))
+		val secondSelectedBlock = blockGrid.getCellGridIndexFlat(LongArray(3) { 2L.coerceAtMost(blockGrid.gridDimension(it) - 1) })
+		val selectedLabels = longArrayOf(1L + 2 * firstSelectedBlock, 1L + 2 * secondSelectedBlock + 1)
+		val selected = selectedLabels.toSet()
+
+		val metadataState = MetadataUtils.createMetadataState(N5ContainerState(writer), dataset)!!.also { it.isLabel = true }
+		val queue = SharedQueue(1)
+		val executor = Executors.newSingleThreadExecutor()
+		val backend = N5BackendLabel.createFrom<UnsignedLongType, VolatileUnsignedLongType>(metadataState, executor)
+		val dataSource = N5DataSource<UnsignedLongType, VolatileUnsignedLongType>(metadataState, "labels", queue, 0)
+		val canvasDir = tmp.resolve("canvas").absolutePathString()
+		val masked = Masks.maskedSource(dataSource, queue, canvasDir, { canvasDir }, CommitCanvasN5(metadataState), executor) as MaskedSource
+
+		val alignedCrop = FinalInterval(
+			LongArray(3) { blockSize[it].toLong() },
+			LongArray(3) { (3L * blockSize[it] - 1).coerceAtMost(dimensions[it] - 1) }
+		)
+		val unalignedCrop = FinalInterval(longArrayOf(13, 7, 21), longArrayOf(70, 61, 55))
+		val exportLocation = tmp.resolve("export.n5").absolutePathString()
+
+		listOf<Pair<String, Interval?>>("whole" to null, "aligned" to alignedCrop, "unaligned" to unalignedCrop).forEach { (name, crop) ->
+			metadataState.xyzView.setCropInterval(crop)
+			val exportState = ExportSourceState().apply {
+				backendProperty.set(backend)
+				sourceProperty.set(masked)
+				labelBlockLookupProperty.set(lookup)
+				scaleLevelProperty.set(0)
+				dataTypeProperty.set(DataType.UINT64)
+				segmentFragmentMappingProperty.set(false)
+				exportCropProperty.set(crop != null)
+				exportLabelsProperty.set(selectedLabels)
+				exportLocationProperty.set(exportLocation)
+				datasetProperty.set("exported_$name")
+			}
+			var exportFailure: Throwable? = null
+			runBlocking {
+				val job = exportState.exportSource()!!
+				job.invokeOnCompletion { cause -> exportFailure = cause }
+				job.join()
+			}
+			assertNull(exportFailure) { "$name export failed for $testCase: $exportFailure" }
+
+			val exportWriter = Paintera.n5Factory.newWriter(exportLocation)
+			val exported = N5Utils.open<UnsignedLongType>(exportWriter, "exported_$name/s0")
+			val offset = LongArray(3) { crop?.min(it) ?: 0L }
+			val cursor = exported.localizingCursor()
+			val exportedPosition = LongArray(3)
+			val sourcePosition = LongArray(3)
+			var nonZero = 0
+			while (cursor.hasNext()) {
+				val value = cursor.next().integerLong
+				cursor.localize(exportedPosition)
+				for (d in 0 until 3)
+					sourcePosition[d] = exportedPosition[d] + offset[d]
+				val expected = labelAt(sourcePosition).takeIf { it in selected } ?: 0L
+				assertEquals(expected, value) { "$name export voxel at ${sourcePosition.toList()} for $testCase" }
+				if (value != 0L)
+					nonZero++
+			}
+			assertTrue(nonZero > 0) { "the $name export contains the selected labels for $testCase" }
+			exportWriter.remove("")
+		}
+	}
+
+	@Test
+	fun `export of selected labels through the real block lookup matches the filtered full export`() = runBlocking {
+		val lookup = LabelBlockLookupFromN5Relative("label-to-block-mapping/s%d", 3).apply {
+			setRelativeTo(metadataState.writer!!, LABEL_MULTISET_DATASET)
+		}
+		val exportWriter = tmpN5
+
+		fun exportToDataset(dataset: String, labels: LongArray?, mapFragmentToSegment: Boolean) {
+			ExportSourceState().apply {
+				backendProperty.set(labelBackend)
+				maxIdProperty.set(metadata.maxId!!)
+				sourceProperty.set(source)
+				labelBlockLookupProperty.set(lookup)
+				scaleLevelProperty.set(0)
+				dataTypeProperty.set(DataType.UINT64)
+				segmentFragmentMappingProperty.set(mapFragmentToSegment)
+				exportLabelsProperty.set(labels)
+				exportLocationProperty.set(TEMP_TEST_N5)
+				datasetProperty.set(dataset)
+			}.exportSource()!!.let { runBlocking { it.join() } }
+		}
+
+		fun read(dataset: String): Map<List<Long>, Long> {
+			val img = N5Utils.open<UnsignedLongType>(exportWriter, "$dataset/s0")
+			val values = HashMap<List<Long>, Long>()
+			val cursor = img.localizingCursor()
+			val position = LongArray(img.numDimensions())
+			while (cursor.hasNext()) {
+				val value = cursor.next().integerLong
+				cursor.localize(position)
+				values[position.toList()] = value
+			}
+			return values
+		}
+
+		listOf(true, false).forEach { mapFragmentToSegment ->
+			val suffix = if (mapFragmentToSegment) "segments" else "fragments"
+			exportToDataset("full_$suffix", null, mapFragmentToSegment)
+			val full = read("full_$suffix")
+			val distinctLabels = full.values.filter { it != 0L }.distinct().sorted()
+			assertTrue(distinctLabels.size > 1) { "the fixture has more than one label" }
+
+			val selections = mapOf(
+				"all labels" to distinctLabels,
+				"every other label" to distinctLabels.filterIndexed { index, _ -> index % 2 == 0 },
+				"a single label" to distinctLabels.take(1),
+			)
+			selections.forEach { (name, selection) ->
+				val selected = selection.toSet()
+				val subsetDataset = "subset_${suffix}_${name.replace(' ', '_')}"
+				exportToDataset(subsetDataset, selection.toLongArray(), mapFragmentToSegment)
+				val subset = read(subsetDataset)
+				assertEquals(full.keys, subset.keys) { "$name ($suffix): subset covers the same voxels" }
+				val missing = full.entries.count { (position, value) -> value in selected && subset[position] != value }
+				val extra = subset.entries.count { (position, value) -> value != 0L && full[position] != value }
+				assertEquals(0, missing) { "$name ($suffix): selected voxels missing from the subset export" }
+				assertEquals(0, extra) { "$name ($suffix): voxels in the subset export that are not selected" }
+				val unselectedWritten = subset.values.count { it != 0L && it !in selected }
+				assertEquals(0, unselectedWritten) { "$name ($suffix): unselected labels written" }
+			}
+		}
 	}
 
 	/** Fill [dataset] with a repeating pattern of label ids, so the export has something to match. */

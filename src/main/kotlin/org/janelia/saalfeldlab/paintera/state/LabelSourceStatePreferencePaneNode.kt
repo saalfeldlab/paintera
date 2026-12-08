@@ -50,6 +50,7 @@ import org.janelia.saalfeldlab.paintera.meshes.managed.MeshManagerWithAssignment
 import org.janelia.saalfeldlab.paintera.stream.HighlightingStreamConverter
 import org.janelia.saalfeldlab.paintera.stream.HighlightingStreamConverterConfigNode
 import org.janelia.saalfeldlab.paintera.ui.LabelIdConverter
+import org.janelia.saalfeldlab.paintera.ui.LabelIdText
 import org.janelia.saalfeldlab.paintera.ui.LabelIdsConverter
 import org.janelia.saalfeldlab.paintera.ui.dialogs.PainteraAlerts
 import org.kordamp.ikonli.fontawesome.FontAwesome
@@ -142,7 +143,7 @@ class LabelSourceStatePreferencePaneNode @JvmOverloads constructor(
 			}
 		}
 
-		private fun lockedSegmentsPane(locked: LockedSegmentsState): TitledPane {
+		private fun lockedSegmentsPane(): TitledPane {
 			val items = FXCollections.observableArrayList<Long>()
 			val listView = ListView(items).apply {
 				prefHeight = 150.0
@@ -155,21 +156,36 @@ class LabelSourceStatePreferencePaneNode @JvmOverloads constructor(
 						}
 				}
 			}
-			return TitledPane("Locked Segments", listView).apply {
+			val idsField = TextField().apply {
+				promptText = "comma separated segment ids"
+				HBox.setHgrow(this, Priority.ALWAYS)
+			}
+			val bulkSegments = { LabelIdText.parseIds(idsField.text).toLongArray() }
+			val lockButton = Buttons.withTooltip(null, "Lock segments") {
+				bulkSegments().forEach { lockedSegments?.lock(it) }
+				idsField.clear()
+			}.apply { addStyleClass(Style.LOCK_ICON) }
+			val unlockButton = Buttons.withTooltip(null, "Unlock segments") {
+				bulkSegments().forEach { lockedSegments?.unlock(it) }
+				idsField.clear()
+			}.apply { addStyleClass(Style.UNLOCK_ICON) }
+			val inputRow = HBox(5.0, idsField, lockButton, unlockButton).apply {
+				alignment = Pos.CENTER_LEFT
+				styleClass += "locked-segments-input"
+			}
+			inputRow.isDisable = lockedSegments == null
+			return TitledPane("Locked Segments", VBox(5.0, listView, inputRow)).apply {
 				isExpanded = false
 				val update: (Observable) -> Unit = {
-					val segments = locked.lockedSegmentsCopy().sortedArray().toList()
+					val segments = lockedSegments?.lockedSegmentsCopy()?.sortedArray()?.toList() ?: emptyList()
 					InvokeOnJavaFXApplicationThread {
 						items.setAll(segments)
-						text = "Locked Segments (${segments.size})"
-						isVisible = segments.isNotEmpty()
-						isManaged = segments.isNotEmpty()
-						if (segments.isEmpty())
-							isExpanded = false
 					}
 				}
-				locked.addListener(update)
-				update(locked)
+				lockedSegments?.addListener(update)
+				lockedSegments?.let {
+					update(it)
+				}
 			}
 		}
 
@@ -179,9 +195,7 @@ class LabelSourceStatePreferencePaneNode @JvmOverloads constructor(
 				val lastFragmentSelection = selectedSegments.selectedIds.lastSelection
 				val segments = super.fromString(string)
 				/* get fragments from segments and update */
-				val fragments = segments
-					.flatMap { selectedSegments.assignment.getFragments(it).toArray().asIterable() }
-					.toLongArray()
+				val fragments = selectedSegments.assignment.getFragments(TLongHashSet(segments)).toArray()
 				selectedSegments.selectedIds.activate(*fragments)
 				if (selectedSegments.selectedIds.isActive(lastFragmentSelection)) {
 					selectedSegments.selectedIds.activateAlso(lastFragmentSelection)
@@ -383,7 +397,7 @@ class LabelSourceStatePreferencePaneNode @JvmOverloads constructor(
 				grid.add(lastSelectionHelp, 3, 0)
 				grid.add(fragmentSelectionHelp, 3, 1)
 				grid.add(segmentSelectionHelp, 3, 2)
-                lockedSegments?.let { grid.add(lockedSegmentsPane(it), 0, 3, 4, 1) }
+				grid.add(lockedSegmentsPane(), 0, 3, 4, 1)
 				grid.columnConstraints += ColumnConstraints().also { it.hgrow = Priority.NEVER }
 
 				val helpDialog = PainteraAlerts.alert(Alert.AlertType.INFORMATION, true).apply {

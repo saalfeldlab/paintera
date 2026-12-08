@@ -1,5 +1,6 @@
 package org.janelia.saalfeldlab.paintera.control.actions.paint
 
+import gnu.trove.set.hash.TLongHashSet
 import javafx.beans.binding.Bindings
 import javafx.beans.binding.BooleanExpression
 import javafx.beans.property.Property
@@ -50,10 +51,7 @@ private class PaintContextDelegate(mode: Mode, val getPaintContext: () -> StateP
 			.toLongArray()
 
 	override val fragmentsForAllActiveSegments
-		get() = allActiveSegments.asSequence()
-			.flatMap { assignment.getFragments(it).toArray().asSequence() }
-			.toSet()
-			.toLongArray()
+		get() = assignment.getFragments(TLongHashSet(allActiveSegments)).toArray()
 
 	override val canCancel: BooleanExpression
 		get() = paintContext.dataSource.let { source ->

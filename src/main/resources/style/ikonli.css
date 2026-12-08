@@ -117,6 +117,15 @@
     -fx-icon-size: 1.2em;
 }
 
+.locked-segments-input .button.font-icon > .ikonli-font-icon {
+    -fx-icon-size: 1.5em;
+}
+
+.lock-segment .ikonli-font-icon, .lock-segment.ikonli-font-icon {
+    -icons-color: -accept;
+    -fx-icon-code: "fas-lock";
+}
+
 .unlock-segment .ikonli-font-icon, .unlock-segment.ikonli-font-icon {
     -icons-color: -reject;
     -fx-icon-code: "fas-lock-open";

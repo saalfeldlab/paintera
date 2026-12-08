@@ -14,6 +14,11 @@ class LabelIdTextTest {
 	}
 
 	@Test
+	fun `any whitespace separates entries like a comma`() {
+		assertEquals(listOf(1L, 2L, 3L, 4L, 5L), LabelIdText.parseIds("1 2\t3\r\n4,\t 5"))
+	}
+
+	@Test
 	fun `redundant zeroes and decimal are normalized`() {
         /*trailing decimal 0*/
 		assertEquals(listOf(12L), LabelIdText.parseIds("12.0"))

@@ -31,6 +31,9 @@ infix fun RealInterval.intersect(other: RealInterval?): RealInterval = other?.le
 operator fun Interval.contains(other: Interval) = Intervals.contains(this, other)
 operator fun RealInterval.contains(other: RealInterval) = Intervals.contains(this, other)
 
+fun Interval.translate(other: Interval): Interval = translate(*other.minAsLongArray())
+fun Interval.translate(vararg min: Long): Interval = Intervals.translate(this, *min)
+
 fun Interval.numElements() = Intervals.numElements(this)
 
 fun Interval.pad(vararg padding: Int): Interval = extendBy(*padding)

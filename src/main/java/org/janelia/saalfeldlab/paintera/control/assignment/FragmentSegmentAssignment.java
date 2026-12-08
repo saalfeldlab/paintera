@@ -34,6 +34,20 @@ public interface FragmentSegmentAssignment {
 	 */
 	TLongHashSet getFragments(final long segmentId);
 
+	/**
+	 * @param segmentIds
+	 * @return set of al fragments for each segmentId provided.
+	 */
+	default TLongHashSet getFragments(final TLongSet segmentIds) {
+
+		final TLongHashSet fragments = new TLongHashSet();
+		segmentIds.forEach(segmentId -> {
+			fragments.addAll(getFragments(segmentId));
+			return true;
+		});
+		return fragments;
+	}
+
 	void apply(AssignmentAction action);
 
 	void apply(Collection<? extends AssignmentAction> actions);
