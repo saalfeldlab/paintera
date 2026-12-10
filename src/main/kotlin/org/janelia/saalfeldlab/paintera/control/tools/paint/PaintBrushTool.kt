@@ -187,85 +187,87 @@ open class PaintBrushTool(activeSourceStateProperty: SimpleObjectProperty<Source
 		isPainting = false
 	}
 
-	protected fun getPaintActions() = arrayOf(painteraActionSet("paint label", PaintActionType.Paint, ignoreDisable = true) {
-		/* Handle Painting */
-		MOUSE_PRESSED(MouseButton.PRIMARY) {
-			name = START_SELECTION_PAINT
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			verify { isLabelValid }
-			onAction { it!!.startPaint(currentLabelToPaint) }
-		}
+	protected fun getPaintActions() = arrayOf(
+		painteraActionSet("paint label", PaintActionType.Paint, ignoreDisable = true) {
+			/* Handle Painting */
+			MOUSE_PRESSED(MouseButton.PRIMARY) {
+				name = START_SELECTION_PAINT
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				verify { isLabelValid }
+				onAction { it!!.startPaint(currentLabelToPaint) }
+			}
 
-		MOUSE_RELEASED(MouseButton.PRIMARY, onRelease = true) {
-			name = END_SELECTION_PAINT
-			verify { isPainting }
-			onAction { endPaint() }
-		}
+			MOUSE_RELEASED(MouseButton.PRIMARY, onRelease = true) {
+				name = END_SELECTION_PAINT
+				verify { isPainting }
+				onAction { endPaint() }
+			}
 
-		KEY_RELEASED(KeyCode.SPACE) {
-			name = END_SELECTION_PAINT
-			verify { isPainting }
-			onAction { endPaint() }
-		}
+			KEY_RELEASED(KeyCode.SPACE) {
+				name = END_SELECTION_PAINT
+				verify { isPainting }
+				onAction { endPaint() }
+			}
 
-		/* Handle Erasing */
-		MOUSE_PRESSED(MouseButton.SECONDARY) {
-			name = START_TRANSPARENT_ERASE
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			verify { KeyCode.SHIFT !in keyTracker()!!.getActiveKeyCodes(true) }
-			onAction { it!!.startPaint(Label.TRANSPARENT) }
-		}
-		/* Handle painting background */
-		MOUSE_PRESSED(MouseButton.SECONDARY) {
-			name = START_BACKGROUND_ERASE
-			keysDown(KeyCode.SHIFT, exclusive = false)
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			onAction { it!!.startPaint(Label.BACKGROUND) }
-		}
-		MOUSE_RELEASED(MouseButton.SECONDARY, onRelease = true) {
-			name = END_ERASE
-			verify { isPainting }
-			onAction { endPaint() }
-		}
+			/* Handle Erasing */
+			MOUSE_PRESSED(MouseButton.SECONDARY) {
+				name = START_TRANSPARENT_ERASE
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				verify { KeyCode.SHIFT !in keyTracker()!!.getActiveKeyCodes(true) }
+				onAction { it!!.startPaint(Label.TRANSPARENT) }
+			}
+			MOUSE_RELEASED(MouseButton.SECONDARY, onRelease = true) {
+				name = END_ERASE
+				verify { isPainting }
+				onAction { endPaint() }
+			}
 
 
-		/* Handle Mouse Move/Drag Actions*/
-		MOUSE_DRAGGED {
-			name = "extend-paint-on-drag"
-			verify { isLabelValid }
-			verify { isPainting }
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			onAction { paintClickOrDrag?.extendPaint(it!!) }
-		}
+			/* Handle Mouse Move/Drag Actions*/
+			MOUSE_DRAGGED {
+				name = "extend-paint-on-drag"
+				verify { isLabelValid }
+				verify { isPainting }
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				onAction { paintClickOrDrag?.extendPaint(it!!) }
+			}
 
-		/* If in drag state without triggering the mouse press, start paint/erase here */
-		MOUSE_DRAGGED {
-			name = "start-paint-on-drag"
-			verify { isLabelValid }
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			verify { it!!.isPrimaryButtonDown}
-			onAction { it!!.startPaint(currentLabelToPaint) }
-		}
-		MOUSE_DRAGGED {
-			name = "start-erase-on-drag"
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			verify("RightClick without Shift") { it!!.isSecondaryButtonDown && !it.isShiftDown }
-			onAction { it!!.startPaint(Label.TRANSPARENT) }
-		}
+			/* If in drag state without triggering the mouse press, start paint/erase here */
+			MOUSE_DRAGGED {
+				name = "start-paint-on-drag"
+				verify { isLabelValid }
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				verify { it!!.isPrimaryButtonDown }
+				onAction { it!!.startPaint(currentLabelToPaint) }
+			}
+			MOUSE_DRAGGED {
+				name = "start-erase-on-drag"
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				verify("RightClick without Shift") { it!!.isSecondaryButtonDown && !it.isShiftDown }
+				onAction { it!!.startPaint(Label.TRANSPARENT) }
+			}
+		},
+		painteraActionSet("paint background", PaintActionType.Background, ignoreDisable = true) {
+			MOUSE_PRESSED(MouseButton.SECONDARY) {
+				name = START_BACKGROUND_ERASE
+				keysDown(KeyCode.SHIFT, exclusive = false)
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				onAction { it!!.startPaint(Label.BACKGROUND) }
+			}
 
-		MOUSE_DRAGGED {
-			name = "start-background-erase-on-drag"
-			verifyEventNotNull()
-			verifyPainteraNotDisabled()
-			verify("RightClick with Shift") { it!!.isSecondaryButtonDown && it.isShiftDown }
-			onAction { it!!.startPaint(Label.BACKGROUND) }
-		}
+			MOUSE_DRAGGED {
+				name = "start-background-erase-on-drag"
+				verifyEventNotNull()
+				verifyPainteraNotDisabled()
+				verify("RightClick with Shift") { it!!.isSecondaryButtonDown && it.isShiftDown }
+				onAction { it!!.startPaint(Label.BACKGROUND) }
+			}
 	})
 
 	private fun PaintClickOrDragController.busySubmitPaint() {

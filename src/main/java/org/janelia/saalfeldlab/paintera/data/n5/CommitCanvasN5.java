@@ -729,6 +729,11 @@ public class CommitCanvasN5 implements PersistCanvas {
 						final byte[] byteData = LabelUtils.serializeLabelMultisetTypes(
 								new BackgroundCanvasIterable(Views.flatIterable(backgroundWithCanvas)), numElements);
 
+						/* If the diff is not constructed before writing, it may read the first block after
+						 * the "new" block has been written, which causes the diff to compare "old" vs "new"
+						 * over the same data. this is incorrect */
+						final BlockDiff diff = createBlockDiffFromCanvas(backgroundWithCanvas);
+
 						if (byteData == null) {
 							datasetSpec.container.deleteBlock(datasetSpec.dataset, datasetSpec.attributes, blockSpecCopy.pos);
 						} else {
@@ -737,7 +742,7 @@ public class CommitCanvasN5 implements PersistCanvas {
 							datasetSpec.container.writeBlock(datasetSpec.dataset, datasetSpec.attributes, dataBlock);
 						}
 
-						localBlockDiffs.put(blockId, createBlockDiffFromCanvas(backgroundWithCanvas));
+						localBlockDiffs.put(blockId, diff);
 					} catch (Exception e) {
 						LOG.error(e, () -> String.format("Error processing block %d", blockId));
 					}
@@ -799,9 +804,13 @@ public class CommitCanvasN5 implements PersistCanvas {
 								.convert(backgroundWithCanvas, (s, t) -> pickFirstIfSecondIsInvalid(s.getA(), s.getB(), t),
 										type.createVariable());
 
-						/* canvas and dataset share the grid, so the merged block is written back unchanged */
+						/* If the diff is not constructed before writing, it may read the first block after
+						* the "new" block has been written, which causes the diff to compare "old" vs "new"
+						* over the same data. this is incorrect */
+						final BlockDiff diff = createBlockDiffFromCanvasIntegerType(backgroundWithCanvas);
+
 						N5Utils.saveBlock(mergedData, datasetSpec.container, datasetSpec.dataset, datasetSpec.attributes);
-						localBlockDiffs.put(blockId, createBlockDiffFromCanvasIntegerType(backgroundWithCanvas));
+						localBlockDiffs.put(blockId, diff);
 					} catch (Exception e) {
 						LOG.error(e, () -> String.format("Error processing block %d", blockId));
 					}

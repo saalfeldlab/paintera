@@ -80,6 +80,11 @@ class CommitCanvasN5Test {
 	val scalarCommitCases = TestData.allCases.filter { it.dataType == DataType.UINT64 && it.numDimensions == 3 }
 	val n5ScalarCommitCases = scalarCommitCases.filter { it.format == StorageFormat.N5 }
 
+	/* ensure the label block lookup and unique labels are consistent and valid after a commit */
+	val commitDiffConsistencyCases = (TestData.n5LabelMultiset + n5ScalarCommitCases).filter {
+		it.numDimensions == 3 && it.scalePyramid == TestData.ScalePyramid.Single && it.metadata == TestData.Metadata.NONE
+	}
+
 	/* commit to zarr3 at every dimensionality, sharded + unsharded (uint64, NONE metadata). ScalePyramid is
 	 * irrelevant here because the test helpers build the dataset structure directly, so we pin it to Single to
 	 * avoid duplicate cases. */
@@ -781,6 +786,42 @@ class CommitCanvasN5Test {
 		intArrayOf(2, 2, 3)
 	)
 
+	@ParameterizedTest
+	@FieldSource("commitDiffConsistencyCases")
+	fun testCommitDiffMatchesBlocksBeforeAndAfterWrite(testCase: TestCase, @TempDir tmp: Path) {
+		val isMultiset = testCase.dataType == DataType.LabelMultiset
+		val writer = TestData.newWriter(testCase, tmp)
+		val dims = TestData.defaultDimensions(testCase)
+		val blockSize = testCase.shape.blockSize.map { it.toInt() }.toIntArray()
+		val dataset = "paintera-diff-consistency"
+		val s0 = createPainteraLabelDataset(writer, testCase, dataset, dims, if (isMultiset) MULTISET_ATTRIBUTE else emptyMap())
+		val metadataState = createMetadataState(N5ContainerState(writer), dataset)!!
+
+		val firstBlock = longArrayOf(0, 0, 0)
+		val secondBlock = longArrayOf(1, 0, 0)
+		val overwrittenId = 5L
+		val overwritingId = 7L
+		val newBlockId = 9L
+
+		/* a single voxel in a block that does not exist yet */
+		commit(metadataState, paintedCanvas(dims, blockSize, overwrittenId, firstBlock, fullBlock = false), blockIndex = 0)
+		/* every voxel of the block that now exists, so its background is never read before it is overwritten */
+		commit(metadataState, paintedCanvas(dims, blockSize, overwritingId, firstBlock, fullBlock = true), blockIndex = 0)
+		/* every voxel of another block that does not exist yet */
+		commit(metadataState, paintedCanvas(dims, blockSize, newBlockId, secondBlock, fullBlock = true), blockIndex = 1)
+
+		val committedBlocks = setOf(firstBlock.toList(), secondBlock.toList())
+		val blocksWithId = if (isMultiset)
+			assertUniqueLabelsAndLookupMatchBlocks(writer, dataset, s0, dims, blockSize, committedBlocks, listOf(overwrittenId, overwritingId, newBlockId),
+				{ n5, path -> N5LabelMultisets.openLabelMultiset(n5, path) }) { type: LabelMultisetType -> type.entrySet().map { it.element.id() } }
+		else
+			assertUniqueLabelsAndLookupMatchBlocks(writer, dataset, s0, dims, blockSize, committedBlocks, listOf(overwrittenId, overwritingId, newBlockId),
+				{ n5, path -> N5Utils.open(n5, path) }) { type: UnsignedLongType -> listOf(type.integerLong) }
+
+		assertEquals(emptySet<List<Long>>(), blocksWithId[overwrittenId].orEmpty())
+		assertEquals(setOf(listOf(0L, 0L, 0L)), blocksWithId[overwritingId])
+		assertEquals(setOf(listOf(blockSize[0].toLong(), 0L, 0L)), blocksWithId[newBlockId])
+	}
 
 	companion object {
 		private val LOG = KotlinLogging.logger { }
@@ -926,19 +967,73 @@ class CommitCanvasN5Test {
 			}
 		}
 
-		private fun <T> testPainteraData(
-			canvasAndContainer: CanvasAndContainer,
+		private fun commit(metadataState: MetadataState, canvas: CachedCellImg<UnsignedLongType, *>, blockIndex: Long) {
+			val commitCanvas = CommitCanvasN5(metadataState)
+			commitCanvas.updateLabelBlockLookup(commitCanvas.persistCanvas(canvas, longArrayOf(blockIndex)))
+		}
+
+		/** Paints [id] over every voxel of the block at [gridPosition], or only its first voxel if not [fullBlock]; everything else is invalid. */
+		private fun paintedCanvas(dims: LongArray, blockSize: IntArray, id: Long, gridPosition: LongArray, fullBlock: Boolean): CachedCellImg<UnsignedLongType, *> {
+			val loader = CellLoader { cell: SingleCellArrayImg<UnsignedLongType, *> ->
+				val cursor = cell.localizingCursor()
+				while (cursor.hasNext()) {
+					val voxel = cursor.next()
+					val inBlock = gridPosition.indices.all { cursor.getLongPosition(it) / blockSize[it] == gridPosition[it] }
+					val isBlockOrigin = gridPosition.indices.all { cursor.getLongPosition(it) % blockSize[it] == 0L }
+					voxel.set(if (inBlock && (fullBlock || isBlockOrigin)) id else Label.INVALID)
+				}
+			}
+			return ReadOnlyCachedCellImgFactory(ReadOnlyCachedCellImgOptions.options().cellDimensions(*blockSize)).create(dims, UnsignedLongType(), loader)
+		}
+
+		/**
+		 * Compares the committed data block by block against `unique-labels/s0` and the label block lookup: committed blocks
+		 * list exactly the ids in their data, other blocks stay empty, and each id's lookup is exactly the blocks containing it.
+		 * Returns the blocks (by min) containing each id in the data.
+		 */
+		private fun <T> assertUniqueLabelsAndLookupMatchBlocks(
+			writer: N5Writer,
 			dataset: String,
+			s0: String,
+			dims: LongArray,
+			blockSize: IntArray,
+			committedGridPositions: Set<List<Long>>,
+			ids: List<Long>,
 			openLabels: (N5Reader, String) -> RandomAccessibleInterval<T>,
-			asserts: (UnsignedLongType, T) -> Unit,
-			additionalAttributes: Map<String, Any> = emptyMap(),
+			idsOf: (T) -> List<Long>
+		): Map<Long, Set<List<Long>>> {
+			val labels = openLabels(writer, s0)
+			val uniqueLabelsPath = "$dataset/unique-labels/s0"
+			val uniqueLabelsAttributes = writer.getDatasetAttributes(uniqueLabelsPath)
+			val blocksWithId = mutableMapOf<Long, MutableSet<List<Long>>>()
+			for (block in Grids.collectAllContainedIntervals(dims, blockSize)) {
+				val blockMin = Intervals.minAsLongArray(block)
+				val gridPosition = LongArray(blockMin.size) { blockMin[it] / blockSize[it] }
+				val idsInData = mutableSetOf<Long>()
+				Views.interval(labels, block).forEach { idsInData += idsOf(it) }
+				val uniqueIds = writer.readBlock<LongArray>(uniqueLabelsPath, uniqueLabelsAttributes, *gridPosition).data.toSet()
+				val expectedUniqueIds = if (gridPosition.toList() in committedGridPositions) idsInData else emptySet()
+				assertEquals(expectedUniqueIds, uniqueIds, "unique-labels of block ${gridPosition.toList()}")
+				idsInData.filter { it != 0L && it != Label.INVALID }.forEach { blocksWithId.getOrPut(it) { mutableSetOf() }.add(blockMin.toList()) }
+			}
+
+			val lookup = LabelBlockLookupFromN5Relative("label-to-block-mapping/s%d").also { it.setRelativeTo(writer, dataset) }
+			for (id in ids) {
+				val lookupBlocks = lookup.read(LabelBlockLookupKey(0, id)).map { it.minAsLongArray().toList() }.toSet()
+				assertEquals(blocksWithId[id].orEmpty(), lookupBlocks, "label block lookup of id $id")
+			}
+			return blocksWithId
+		}
+
+		/** Creates an empty paintera label dataset (data and unique-labels, each with an empty block per grid cell) and returns the path of its s0 data. */
+		private fun createPainteraLabelDataset(
+			writer: N5Writer,
+			case: TestCase,
+			dataset: String,
+			dims: LongArray,
+			additionalAttributes: Map<String, Any>,
 			vararg scaleFactors: IntArray
-		) {
-			val (canvas, container) = canvasAndContainer
-			val case = canvasAndContainer.testCase
-			val writer = container.writer!!
-			val blockSize = canvas.cellGrid.blockSize
-			val dims = canvas.cellGrid.imgDimensions
+		): String {
 			val attributes = TestData.datasetAttributes(case, dims)
 			val uniqueAttributes = TestData.datasetAttributes(case, dims, DataType.UINT64)
 			writer.createGroup(dataset)
@@ -959,7 +1054,9 @@ class CommitCanvasN5Test {
 			writer.setAttribute(dataGroup, N5Helpers.MULTI_SCALE_KEY, true)
 			writer.setAttribute(uniqueLabelsGroup, N5Helpers.MULTI_SCALE_KEY, true)
 
-			Grids.forEachOffset(LongArray(dims.size), canvas.cellGrid.gridDimensions, IntArray(dims.size) { 1 }) {
+			val blockSize = case.shape.blockSize
+			val gridDimensions = LongArray(dims.size) { (dims[it] + blockSize[it] - 1) / blockSize[it] }
+			Grids.forEachOffset(LongArray(dims.size), gridDimensions, IntArray(dims.size) { 1 }) {
 				writer.writeBlock(u0, uniqueAttributes, LongArrayDataBlock(intArrayOf(1), it, longArrayOf()))
 			}
 
@@ -976,6 +1073,23 @@ class CommitCanvasN5Test {
 				additionalAttributes.forEach { (k, v) -> writer.setAttribute(sN, k, v) }
 				writer.setAttribute(sN, N5Helpers.DOWNSAMPLING_FACTORS_KEY, IntStream.of(*factors).asDoubleStream().toArray())
 			}
+			return s0
+		}
+
+		private fun <T> testPainteraData(
+			canvasAndContainer: CanvasAndContainer,
+			dataset: String,
+			openLabels: (N5Reader, String) -> RandomAccessibleInterval<T>,
+			asserts: (UnsignedLongType, T) -> Unit,
+			additionalAttributes: Map<String, Any> = emptyMap(),
+			vararg scaleFactors: IntArray
+		) {
+			val (canvas, container) = canvasAndContainer
+			val case = canvasAndContainer.testCase
+			val writer = container.writer!!
+			val blockSize = canvas.cellGrid.blockSize
+			val dims = canvas.cellGrid.imgDimensions
+			val s0 = createPainteraLabelDataset(writer, case, dataset, dims, additionalAttributes, *scaleFactors)
 
 			testCanvasPersistence(canvasAndContainer, dataset, s0, openLabels, asserts)
 
