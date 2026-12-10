@@ -152,13 +152,14 @@ class OrthoSliceFX(private val viewer: ViewerPanelFX) : ObservableWithListenersL
 		if (interval.isEmpty())
 			return
 
-		val width = interval.dimension(0).toInt()
-		val height = interval.dimension(1).toInt()
-		val xOff = interval.min(0).toInt()
-		val yOff = interval.min(1).toInt()
-
 		val imageOrigin = newv.renderTargetRealInterval.smallestContainingInterval
 
+		val width = interval.dimension(0).toInt().coerceAtMost(image.width.toInt() - imageOrigin.min(0).toInt())
+		val height = interval.dimension(1).toInt().coerceAtMost(image.height.toInt() - imageOrigin.min(1).toInt())
+		if (width <= 0 || height <= 0)
+			return
+		val xOff = interval.min(0).toInt()
+		val yOff = interval.min(1).toInt()
 
 		/* read pixels into the texture buffer*/
 		val textureWidth = newTexture.originalImage.width.toInt()
